@@ -9,6 +9,8 @@
 
 ### Added
 
+- 2026-12-17 [/qa Skill](skills/qa/SKILL.md) 存账号：按 Slack 会话 ID 判断私聊，私聊里的回复串也可保存；非 UAT 环境可不填令牌密钥
+
 - 2026-12-17 四个场景支持任一测试环境：投注场景新增 `--env`（默认 `uat`），非 `uat` 环境须在配置写 `sandbox = true`，流水按环境区分会员；[/qa](skills/qa/SKILL.md) 可指定环境，如 `/qa 执行 SIT …`。生产仍拒绝
 
 - 2026-12-17 [/qa Skill](skills/qa/SKILL.md) 的执行机器人由 Paseo-Bot 改为 Paseo-Bot2

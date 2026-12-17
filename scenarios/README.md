@@ -105,7 +105,7 @@ python scripts/test-env.py save-account cash_user < account.json   # 用完删�
 python scripts/test-env.py playwright-secrets
 ```
 
-`account.json` 为 `{"username": "…", "password": "…", "totp_secret": "…", "pay_password": "…"}`，`pay_password` 可省略。后台账号把 `cash_user` 换成 `admin`。也可以直接手动编辑自己的账号文件。`base.toml` 之后的改动不会同步到已有的个人文件。
+`account.json` 为 `{"username": "…", "password": "…", "totp_secret": "…", "pay_password": "…"}`，`pay_password` 可省略，非 UAT 环境登录不需要令牌时 `totp_secret` 也可省略。后台账号把 `cash_user` 换成 `admin`。也可以直接手动编辑自己的账号文件。`base.toml` 之后的改动不会同步到已有的个人文件。
 
 所有人的 `ledger_dir` 必须相同，轮次号共用，别人用过的编号会被拒绝。未核轮次只拦同一会员，不影响其他人。
 

@@ -7,7 +7,7 @@
   python scripts/test-env.py mcp-refresh          # 改过 test-env.toml 后一键生效：必要时重新生成 secrets.env，并停掉加载了旧密钥的 Playwright MCP（下次调用自动重启）；加 --dry-run 只预览
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
   python scripts/test-env.py save-admin-session   # 打开后台登录页（预填账号密码），手动输入验证码登录后自动保存登录态到 .playwright-mcp/storage/，供场景脚本复用
-  python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password、totp_secret，可选 pay_password），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
+  python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password、totp_secret，可选 pay_password；非 uat 环境可省略 totp_secret），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
   python scripts/test-env.py totp <账号键>        # 按 accounts.<账号键>.totp_secret 输出当前 6 位 2FA 动态码（只输出动态码）
   python scripts/test-env.py totp --stdin          # 从标准输入读临时密钥（Base32 或 otpauth:// 链接），用于注册时刚绑定的 2FA；不需要 test-env.toml
 
@@ -449,12 +449,13 @@ ACCOUNT_FIELDS = ("username", "password", "totp_secret", "pay_password")
 
 
 def set_account(text: str, env_name: str, role: str, fields: dict[str, str]) -> str:
-    """改写 [<环境>.accounts.<账号键>] 一张表，保留其他内容和注释。换用户名时清掉旧账号的支付密码。
+    """改写 [<环境>.accounts.<账号键>] 一张表，保留其他内容和注释。换用户名时清掉旧账号的支付密码和令牌密钥。
     改完重新解析并与预期逐项比对，不一致就报错，不产出内容。"""
     expected = tomllib.loads(text)
     account = expected[env_name].setdefault("accounts", {}).setdefault(role, {})
     if account.get("username") != fields["username"]:
         account.pop("pay_password", None)
+        account.pop("totp_secret", None)
     account.update(fields)
 
     lines = text.split("\n")
@@ -489,15 +490,16 @@ def cmd_save_account(args: list[str]) -> int:
         raise TestEnvError("标准输入不是有效的 UTF-8 JSON") from None
     if not isinstance(fields, dict) or set(fields) - set(ACCOUNT_FIELDS):
         raise TestEnvError("只接受这些字段：" + "、".join(ACCOUNT_FIELDS))
-    for key in ("username", "password", "totp_secret"):
+    for key in ("username", "password"):
         if key not in fields:
             raise TestEnvError(f"缺少 {key}")
     for key, value in fields.items():
         if not isinstance(value, str) or not value.strip() or not value.isprintable():
             raise TestEnvError(f"{key} 必须是非空文本，不能含换行等控制字符")
     try:
-        fields["totp_secret"] = normalize_totp_secret(fields["totp_secret"])
-        totp_now(fields["totp_secret"])
+        if "totp_secret" in fields:
+            fields["totp_secret"] = normalize_totp_secret(fields["totp_secret"])
+            totp_now(fields["totp_secret"])
     except ValueError:
         raise TestEnvError("totp_secret 不是有效的 Base32 密钥或 otpauth 链接（只含字母 A-Z 和数字 2-7，不是 6 位动态码）") from None
 
@@ -509,6 +511,8 @@ def cmd_save_account(args: list[str]) -> int:
     if not source.is_file():
         raise TestEnvError(f"{path.name} 不存在，同目录也没有 base.toml 可复制")
     env_name, _env = load_env(source)  # 同时拒绝生产环境
+    if env_name == "uat" and "totp_secret" not in fields:
+        raise TestEnvError("缺少 totp_secret，UAT 账号必须提供")
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
     # 同目录临时文件再替换，中断时不会留下半份配置；mkstemp 在 macOS / Linux 上默认仅本人可读

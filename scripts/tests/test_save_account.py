@@ -19,6 +19,9 @@ h5_url = "https://uat.example.test"
 username = "payee"
 desc = "保留 # 说明"
 
+[test]
+h5_url = "https://sit.example.test"
+
 [prod]
 production = true
 """
@@ -63,6 +66,18 @@ class SaveAccountTest(unittest.TestCase):
         self.assertNotIn("pay_password", self.read()["cash_user"])
         self.assertEqual(self.read()["admin"]["username"], "mock_admin")
         self.assertIn("# 收款会员", (self.dir / "owen.toml").read_text(encoding="utf-8"))
+
+    def test_token_is_optional_only_outside_uat(self):
+        plain = {"username": "mock_sit", "password": "x"}
+        read = lambda: tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))["test"]["accounts"]["admin"]
+        self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="test")[0], 0)
+        self.assertEqual(self.tool("save-account", "admin", data={**plain, "username": "mock_owen"}, env="test")[0], 0)
+        self.assertIn("totp_secret", read())
+        self.assertEqual(self.tool("save-account", "admin", data=plain, env="test")[0], 0)
+        self.assertEqual(read(), plain)
+        code, out = self.tool("save-account", "admin", data=plain)
+        self.assertEqual(code, 1)
+        self.assertIn("totp_secret", out)
 
     def test_rejects_bad_input_without_writing(self):
         for data in ({**OWEN, "totp_secret": "123456"}, {**OWEN, "password": ""}, {**OWEN, "password": "a\nb"},
