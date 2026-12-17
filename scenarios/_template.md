@@ -61,7 +61,7 @@
 | 段 / 步 | 类型（2FA / 短信验证码 / 图形验证码 / 支付 / 外部系统） | 处理方式 |
 |---------|--------------------------------------------------------|----------|
 | S2 / 3 | 2FA 动态码（已有账号） | 测试环境固定码 ／ `python scripts/test-env.py totp <账号键>`（脚本用 `totp('TESTENV_ACCOUNTS_<账号键>_TOTP_SECRET')`） |
-| S2 / 2 | 2FA 绑定（注册新账号） | 从「<密钥所在位置>」读明文密钥 → 输出状态 `{totpSecret}`（敏感，不落盘）；AI：`echo <totpSecret> \| python scripts/test-env.py totp --stdin`；脚本：`totpFromSecret(totpSecret)` |
+| S2 / 2 | 2FA 绑定（注册新账号） | 从「<密钥所在位置>」读明文密钥 → 输出状态 `{totpSecret}`（敏感；脚本用 `saveAccount()` 保存，AI 执行时不落盘）；AI：`echo <totpSecret> \| python scripts/test-env.py totp --stdin`；脚本：`totpFromSecret(totpSecret)` |
 
 ## 待确认
 

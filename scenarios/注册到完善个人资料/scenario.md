@@ -27,7 +27,7 @@
 | password | 密钥名 `TESTENV_ACCOUNTS_NEW_USER_PASSWORD`（页面提示「请输入密码 8-16位数字+字母」） | — | test-env.toml `accounts.new_user` |
 | payPassword | 密钥名 `TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD`（6 位数字，**不能 6 位全相同**） | — | test-env.toml `accounts.new_user`；规则见实跑 2026-12-10：6 位相同数字提示「支付密码不能由六个相同数字组成」 |
 | realName | 纯字母化名，不含数字 | autotest | 规则：不允许数字，允许纯字母（产品答复 #4） |
-| totpSecret | S4 绑定页显示的 26 位密钥（运行时状态，**敏感，不落盘、不复述**） | — | S4 输出 |
+| totpSecret | S4 绑定页显示的 26 位密钥（**敏感，不打印、不截图、不复述**）。回归脚本在提交绑定前把它和用户名、密码、支付密码存进本人的账号文件，账号键为用户名 | — | S4 输出 |
 | bankCardNo | `6222` 开头的测试卡号，**每次运行生成新号**（同一卡号不可重复绑定） | 622288881234567 | 规则：不做 Luhn 校验，不可重复绑定（产品答复 #7） |
 | bankBranch | 朝阳支行 | 朝阳支行 | 录制值 |
 | vcAddress | `trn` + 唯一后缀 | trn1209k7 | 规则：不做格式校验（产品答复 #8） |
@@ -36,6 +36,18 @@
 | alipayAccount | 同 `{email}`（必须邮箱形式，手机号形式会被拒绝） | auto1234ab@example.com | 产品答复 #14 |
 | phone | 化名手机号 `1380000` + 4 位随机数，**每次运行生成新号**（同一手机号不能绑定多个账号） | 13800001111 | 规则：号段可通过；不能重复绑定（答复 #10） |
 | emailCode / smsCode | 运行时从后台查询（段 B），4 位数字 | — | 见段 B |
+
+## 用已有账号续做
+
+后面的段失败时，不用重新注册。用脚本保存的账号只补跑指定的段：
+
+```bash
+SCENARIO_ACCOUNT=<用户名> SCENARIO_ONLY=S9 AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+```
+
+- 可补跑 S2、S5～S10，多段用英文逗号分隔。先登录该账号，其余段记 `SKIP`。
+- 只支持本场景注册并保存的账号（用户名以 `auto` 或 `uat` 开头）。2026-12-18 之前注册的账号没有保存 2FA 密钥，不能续做。
+- 保存后本机的 `secrets.env` 会过期，使用 Playwright MCP 或投注场景前先运行 `python scripts/test-env.py playwright-secrets`。
 
 ## 段落总览
 
@@ -147,7 +159,7 @@
 | 2 | 输入 | 文本框「请输入支付密码」 | {payPassword} |
 | 3 | 点击 | 按钮「下一步」 | — |
 | 4 | 点击 | Authenticator 下载说明页按钮「下一步」（提示「确保您的手机已经安装 Authenticator。」） | — |
-| 5 | **读取** | 「第一步 复制26位密钥。或扫描下方二维码。」下方的明文密钥 → {totpSecret} | 敏感，不复述、不写文件 |
+| 5 | **读取** | 「第一步 复制26位密钥。或扫描下方二维码。」下方的明文密钥 → {totpSecret} | 敏感，不复述。脚本在提交绑定前存入本人的账号文件，AI 执行时不写文件 |
 | 6 | 点击 | 按钮「下一步」（提示「请确保您已完成第二步」） | — |
 | 7 | 输入 | 「第三步 验证微软安全令牌」文本框「请输入验证码」 | 用 {totpSecret} 计算的动态码 |
 | 8 | 点击 | 按钮「确认」 | — |
@@ -311,7 +323,7 @@
 
 | 段 / 步 | 类型 | 处理方式 |
 |---------|------|----------|
-| S4 / 5～8 | 2FA 绑定（注册新账号） | 从绑定页读 26 位明文密钥 → `{totpSecret}`（敏感，不落盘）；AI：把密钥经管道交给 `python scripts/test-env.py totp --stdin`，不在对话中出现；脚本：`totpFromSecret(totpSecret)` |
+| S4 / 5～8 | 2FA 绑定（注册新账号） | 从绑定页读 26 位明文密钥 → `{totpSecret}`（敏感；脚本存进本人的账号文件，AI 执行时不落盘）；AI：把密钥经管道交给 `python scripts/test-env.py totp --stdin`，不在对话中出现；脚本：`totpFromSecret(totpSecret)` |
 | V4（S6～S10） | 2FA 动态码 | 同上；AI 执行时剩余不足 15 秒先等下一个码 |
 | S9 / 6 | 邮箱验证码 | 段 B 后台查询 |
 | S10 / 5 | 短信验证码 | 段 B 后台查询 |

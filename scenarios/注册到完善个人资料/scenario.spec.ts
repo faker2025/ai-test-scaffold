@@ -4,12 +4,16 @@
 //   python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
 // 后台验证码默认用 loginAdmin 的 OCR；要自己输入时加 ADMIN_MANUAL_CAPTCHA=1 并带 --headed。
 //
-// 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码只放在局部变量里，不打印、不写文件、不截图。
+// 用已保存的账号只补跑某几段（不注册）：运行前设置 SCENARIO_ACCOUNT=<用户名> SCENARIO_ONLY=S9,S5
+//
+// 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码不打印、不截图。提交绑定前把新账号存进本人的账号文件（仓库外或不入库）。
 // 后台只查询，不点「编辑」「删除」「冻结」。
 import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
 import { countMismatch } from '../_lib/security-count';
+import { resumeFrom, saveAccount } from '../_lib/registered-account';
+import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { checkpointShot, env, fakePhone, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
@@ -22,10 +26,10 @@ const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
 const toTime = (s: string) => new Date(s.replace(' ', 'T') + '+08:00').getTime();
 
 // ---------- 参数 ----------
-function makeParams() {
+function makeParams(existing?: string) {
   const suffix = uniqueSuffix(); // 小写字母 + 数字，10 位
   // UAT 的用户名必须以 uat 开头（测试人员 2026-12-12 说明）
-  const username = `${process.env.TESTENV_NAME === 'uat' ? 'uat' : 'auto'}${suffix}`.slice(0, 16);
+  const username = existing ?? `${process.env.TESTENV_NAME === 'uat' ? 'uat' : 'auto'}${suffix}`.slice(0, 16);
   const email = `${username}@example.com`;
   const digits = String(Date.now()).slice(-11);
   return {
@@ -217,8 +221,8 @@ async function freshTotp(secret: string): Promise<string> {
 }
 
 /** 安全验证 V1～V5：支付密码 → 下一步 → 微软安全令牌 → 动态码 → 提交 */
-async function securityVerify(page: Page, totpSecret: string): Promise<void> {
-  await fillSecret(visibleLast(page, 'textbox', '请输入支付密码'), env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD'));
+async function securityVerify(page: Page, totpSecret: string, payPassword: string): Promise<void> {
+  await fillSecret(visibleLast(page, 'textbox', '请输入支付密码'), payPassword);
   await visibleLast(page, 'button', '下一步').click();
   await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
   const verifyPage = page.getByText('微软安全令牌验证', { exact: true });
@@ -323,7 +327,7 @@ function errorLine(e: unknown): string {
 }
 
 // ---------- 段落调度 ----------
-type SegResult = 'PASS' | 'FAIL' | 'BLOCKED';
+type SegResult = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIP';
 
 // ---------- 场景 ----------
 // 后台同账号重复登录会互相挤掉，先登记占用再打开页面
@@ -333,21 +337,22 @@ test.afterEach(() => release?.());
 
 test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo) => {
   test.setTimeout(20 * 60 * 1000);
-  const p = makeParams();
-  const password = env('TESTENV_ACCOUNTS_NEW_USER_PASSWORD');
-  const payPassword = env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
+  const resume = resumeFrom(process.env);
+  const p = makeParams(resume?.username);
+  const password = resume?.password ?? env('TESTENV_ACCOUNTS_NEW_USER_PASSWORD');
+  const payPassword = resume?.payPassword ?? env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
   // 预检：支付密码规则（6 位数字、不能 6 位全相同）。不符合时不注册账号，直接报配置问题（2026-12-11 实跑因此失败 3 次）
   if (!/^\d{6}$/.test(payPassword) || new Set(payPassword).size === 1) {
     throw new Error('配置问题：test-env.toml 的 accounts.new_user.pay_password 必须是 6 位数字且不能 6 位全相同（页面提示「支付密码不能由六个相同数字组成」）；改好后运行 python scripts/test-env.py mcp-refresh');
   }
-  let totpSecret = ''; // 敏感：只在内存
+  let totpSecret = resume?.totpSecret ?? ''; // 敏感：不打印
   let admin: Page | null = null;
   const results: Record<string, SegResult> = {};
   const unstable: string[] = [];
   const failures: string[] = [];
   const noFailShot = new Set<string>();
   const countFailed = new Set<string>();
-  console.log(`[账号] 本次注册的用户名：${p.username}`); // 失败时也能按名字找到账号
+  console.log(`[账号] ${resume ? '续做已有账号' : '本次注册的用户名'}：${p.username}`); // 失败时也能按名字找到账号
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },
@@ -369,7 +374,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   /** 跑一段：依赖段没通过就 BLOCKED；失败记录后继续下一段 */
   const seg = async (id: string, title: string, deps: string[], fn: () => Promise<void>) => {
-    const blockedBy = deps.filter((d) => results[d] !== 'PASS');
+    if (resume && !resume.only.includes(id)) {
+      results[id] = 'SKIP';
+      return;
+    }
+    const blockedBy = deps.filter((d) => results[d] !== 'PASS' && results[d] !== 'SKIP');
     if (blockedBy.length) {
       results[id] = 'BLOCKED';
       testInfo.annotations.push({ type: `${id} BLOCKED`, description: `依赖 ${blockedBy.join('、')} 未通过` });
@@ -400,7 +409,10 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   await installToastRecorder(page);
   // 弹窗兜底第 1 层：已登记弹窗（开启微软令牌、新手指引…）在每次操作前自动关闭，登记表见 _lib/popups.ts
-  await installPopupGuard(page);
+  if (resume) {
+    await test.step('登录已有账号', () => loginMember(page, resume.role)); // 内部已装弹窗兜底
+    lastTotpWindow = Math.floor(Date.now() / 1000 / 30); // 登录可能刚用过本周期的动态码
+  } else await installPopupGuard(page);
 
   await seg('S1', '注册新账号', [], async () => {
     await openHomeAuth(page, base() + 'zh/', '注册');
@@ -470,6 +482,10 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await visibleLast(page, 'button', '下一步').click();
     await visibleLast(page, 'textbox', '请输入验证码').fill(await freshTotp(totpSecret));
     await clearToasts(page);
+    // 提交前就保存：提交后卡住或报错时，密钥也不会丢
+    const unsaved = saveAccount({ username: p.username, password, totpSecret, payPassword });
+    console.log(unsaved ? `[WARN] 新账号未保存，2FA 密钥会丢失：${unsaved}` : `[账号] 已存入账号文件，账号键 ${p.username}`);
+    if (unsaved) testInfo.annotations.push({ type: '新账号未保存', description: unsaved });
     await submitAndWait(page, '确认', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
     await toast('CP4-1', '绑定成功');
     await gotoSecurityCenter(page);
@@ -504,7 +520,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   await seg('S6', '绑定虚拟币地址', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '虚拟币');
     await page.getByRole('button', { name: '添加虚拟币', exact: true }).click();
-    await securityVerify(page, totpSecret);
+    await securityVerify(page, totpSecret, payPassword);
     await pickDefault(page, '请选择交易所');
     await page.getByRole('textbox', { name: '请输入账户地址', exact: true }).fill(p.vcAddress);
     await page.getByRole('textbox', { name: '请再次输入账户地址', exact: true }).fill(p.vcAddress);
@@ -520,7 +536,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   await seg('S7', '绑定数字货币地址', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '数字货币');
     await page.getByRole('button', { name: '添加数字货币', exact: true }).click();
-    await securityVerify(page, totpSecret);
+    await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入收币地址', exact: true }).fill(p.dcAddress);
     await page.getByRole('textbox', { name: '请再次输入收币地址', exact: true }).fill(p.dcAddress);
     await pickDefault(page, '请选择所属币商');
@@ -536,7 +552,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   await seg('S8', '绑定支付宝', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '支付宝');
     await page.getByRole('button', { name: '添加本人支付宝', exact: true }).click();
-    await securityVerify(page, totpSecret);
+    await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入支付宝账号', exact: true }).fill(p.alipayAccount);
     await clearToasts(page);
     await submitAndWait(page, '完成', page.getByRole('textbox', { name: '请输入支付宝账号', exact: true }).last());
@@ -563,7 +579,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   await seg('S9', '绑定邮箱', ['S3', 'S4'], async () => {
     await gotoSecurityCenter(page);
     await tool(page, '安全邮箱', '尚未绑定').click();
-    await securityVerify(page, totpSecret);
+    await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入邮箱', exact: true }).fill(p.email);
     await clearToasts(page);
     const since = Date.now();
@@ -590,7 +606,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     await expect(tool(page, '安全手机号', '尚未绑定'), 'S10 安全中心没有「安全手机号 尚未绑定」入口').toBeVisible({ timeout: 15_000 });
     await tool(page, '安全手机号', '尚未绑定').click();
-    await securityVerify(page, totpSecret);
+    await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入手机号码', exact: true }).fill(p.phone);
     await clearToasts(page);
     const since = Date.now();

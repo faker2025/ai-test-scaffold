@@ -9,6 +9,8 @@
 
 ### Added
 
+- 2026-12-18 注册到完善个人资料：提交 2FA 绑定前把新账号（含令牌密钥）存进本人的账号文件，并支持用 `SCENARIO_ACCOUNT`、`SCENARIO_ONLY` 续做指定段，`/qa 续做` 可用
+
 - 2026-12-18 注册到完善个人资料：安全中心计数不符时记失败但继续后续段，运行输出新账号用户名和各段结果；登记待确认 #20（SIT 安全中心没有「安全手机号」）
 
 - 2026-12-17 四个场景支持连接受管 Chrome：有 `CAIO_TEST_BROWSER_ENDPOINT` 时通过 CDP 接入并使用隔离窗口，结束后不关闭；没有时照旧启动本机 Chrome（[browser.ts](scenarios/_lib/browser.ts)）

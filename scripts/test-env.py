@@ -375,6 +375,7 @@ def cmd_run(args: list[str]) -> int:
     variables = env_vars(env)
     child_env.update(variables)
     child_env["TESTENV_NAME"] = name
+    child_env.setdefault("PYTHON", sys.executable)  # 有的机器没有 python 命令，脚本沿用当前解释器
     print(f"[OK] 环境 {name}：已注入 {len(variables)} 个 TESTENV_* 变量（不显示值），运行：{' '.join(args)}", flush=True)
     return subprocess.run([exe, *args[1:]], env=child_env).returncode
 

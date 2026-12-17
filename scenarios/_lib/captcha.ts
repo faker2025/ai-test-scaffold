@@ -42,7 +42,7 @@ interface OcrJson {
   confidence: number;
 }
 
-function pythonExecutable(explicit?: string): string {
+export function pythonExecutable(explicit?: string): string {
   return explicit ?? process.env.PYTHON ?? process.env.PYTHON_BIN ?? 'python';
 }
 

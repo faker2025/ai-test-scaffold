@@ -58,7 +58,7 @@ export async function totp(secretVar: string): Promise<string> {
 
 /**
  * 注册时刚绑定的 2FA：直接传入从绑定页读到的密钥（Base32 或 otpauth 链接）计算动态码。
- * 密钥只放在测试内的局部变量里，不打印、不写文件、不 attach。
+ * 密钥不打印、不 attach，只由 saveAccount() 写进本人的账号文件。
  * RFC 6238 TOTP（HMAC-SHA1，30 秒，6 位）；剩余不足 5 秒时先等到下一个周期。
  */
 export async function totpFromSecret(secret: string): Promise<string> {

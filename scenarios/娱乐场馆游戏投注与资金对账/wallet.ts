@@ -22,7 +22,7 @@ function requireSite(page: Page) {
   if (new URL(page.url()).origin !== new URL(base()).origin) throw Error('H5 站点不匹配');
 }
 
-async function mine(page: Page) {
+async function mine(page: Page, role = 'CASH_USER') {
   requireSite(page);
   if (!(await text(page, '中心钱包').isVisible())) {
     await page.goto(base() + 'zh/mine/mine_h5', { waitUntil: 'domcontentloaded' });
@@ -30,12 +30,12 @@ async function mine(page: Page) {
   await text(page, '中心钱包').waitFor({ timeout: 75_000 });
   await dismissPopups(page);
   requireSite(page);
-  const member = env('TESTENV_ACCOUNTS_CASH_USER_USERNAME');
+  const member = env(`TESTENV_ACCOUNTS_${role}_USERNAME`);
   await expect.poll(async () => (await body(page)).split('\n').some(s => s.trim() === member),
     { timeout: 15_000, message: 'CP1-2 我的页会员与授权账号不符' }).toBe(true);
 }
 
-export async function loginMember(page: Page): Promise<void> {
+export async function loginMember(page: Page, role = 'CASH_USER'): Promise<void> {
   await installPopupGuard(page);
   await openHomeAuth(page, base() + 'zh/', '登录');
   requireSite(page);
@@ -46,14 +46,14 @@ export async function loginMember(page: Page): Promise<void> {
   const identity = text(page, '请选择一种已绑定的安全方式完成验证');
   const code = page.getByRole('textbox', { name: '请输入验证码' }).last();
   try {
-    await form.fill(env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'));
-    await password.fill(env('TESTENV_ACCOUNTS_CASH_USER_PASSWORD'));
+    await form.fill(env(`TESTENV_ACCOUNTS_${role}_USERNAME`));
+    await password.fill(env(`TESTENV_ACCOUNTS_${role}_PASSWORD`));
     await page.getByRole('button', { name: '登录', exact: true }).nth(1).click();
     await expect.poll(async () => await payment.isVisible() || await identity.isVisible() || !await form.isVisible(),
       { timeout: 120_000 }).toBe(true);
     if (await payment.isVisible()) {
       requireSite(page);
-      await payment.fill(env('TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD'));
+      await payment.fill(env(`TESTENV_ACCOUNTS_${role}_PAY_PASSWORD`));
       await verify.click();
       await expect(payment).toBeHidden({ timeout: 120_000 });
     }
@@ -62,7 +62,7 @@ export async function loginMember(page: Page): Promise<void> {
       requireSite(page);
       await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
       await code.waitFor({ timeout: 30_000 });
-      await code.fill(await totp('TESTENV_ACCOUNTS_CASH_USER_TOTP_SECRET'));
+      await code.fill(await totp(`TESTENV_ACCOUNTS_${role}_TOTP_SECRET`));
       await page.getByRole('button', { name: /^(提交|验证并继续|确认|下一步)$/ }).last().click();
       await expect(code).toBeHidden({ timeout: 120_000 });
     }
@@ -74,7 +74,7 @@ export async function loginMember(page: Page): Promise<void> {
     throw Error('CP1-2 H5 会员登录或身份验证未完成，未重试');
   }
   await dismissPopups(page);
-  await mine(page);
+  await mine(page, role);
 }
 
 function amount(value?: string): number | undefined {
