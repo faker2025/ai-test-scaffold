@@ -9,6 +9,8 @@
 
 ### Added
 
+- 2026-12-17 [/qa Skill](skills/qa/SKILL.md) 的执行机器人由 Paseo-Bot 改为 Paseo-Bot2
+
 - 2026-12-17 为公开仓库清理内容：删除全部实测截图、回放、执行记录和落地方案，只保留两个投注场景的 `context.md`。脚本比对用的参考图涂去无关内容后移到 `scenarios/娱乐场馆游戏投注与资金对账/refs/`，`examples/*/evidence/` 改为不入库
 
 - 2026-12-17 新增 [/qa Skill 草稿](skills/qa/SKILL.md)，作为测试团队的统一入口，只做分流、机器检查和执行前确认。未在 Paseo-Bot 上试跑，人工结案人员名单待确认
