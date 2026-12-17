@@ -9,6 +9,8 @@
 
 ### Added
 
+- 2026-12-18 注册到完善个人资料：安全中心计数不符时记失败但继续后续段，运行输出新账号用户名和各段结果；登记待确认 #20（SIT 安全中心没有「安全手机号」）
+
 - 2026-12-17 四个场景支持连接受管 Chrome：有 `CAIO_TEST_BROWSER_ENDPOINT` 时通过 CDP 接入并使用隔离窗口，结束后不关闭；没有时照旧启动本机 Chrome（[browser.ts](scenarios/_lib/browser.ts)）
 
 - 2026-12-17 [/qa Skill](skills/qa/SKILL.md) 存账号：按 Slack 会话 ID 判断私聊，私聊里的回复串也可保存；非 UAT 环境可不填令牌密钥

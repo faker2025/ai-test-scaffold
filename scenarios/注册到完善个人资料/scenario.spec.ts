@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
+import { countMismatch } from '../_lib/security-count';
 import { checkpointShot, env, fakePhone, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
@@ -345,6 +346,8 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   const unstable: string[] = [];
   const failures: string[] = [];
   const noFailShot = new Set<string>();
+  const countFailed = new Set<string>();
+  console.log(`[账号] 本次注册的用户名：${p.username}`); // 失败时也能按名字找到账号
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },
@@ -354,6 +357,14 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   const toast = async (cp: string, text: string) => {
     if (!(await sawToast(page, text))) unstable.push(`${cp}「${text}」未捕获`);
+  };
+
+  /** 计数不符只记失败：绑定本身已成功，后面的段照常跑 */
+  const count = async (cp: string, left: number) => {
+    const why = await countMismatch(page, cp, left);
+    if (!why) return;
+    countFailed.add(cp.replace(/^CP(\d+)-.*/, 'S$1'));
+    if (!failures.includes(why)) failures.push(why);
   };
 
   /** 跑一段：依赖段没通过就 BLOCKED；失败记录后继续下一段 */
@@ -434,7 +445,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP3-2
     await expect(tool(page, '支付密码', '已完成'), 'CP3-2 支付密码').toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('body'), 'CP3-2 待优化计数').toContainText('您有 3 项待优化');
+    await count('CP3-2', 3);
     await checkpointShot(page, testInfo, 'CP3-2 安全中心');
   });
 
@@ -464,7 +475,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP4-2（绑定完成后才截图，不截密钥页）
     await expect(tool(page, '微软安全令牌', '已完成'), 'CP4-2 微软安全令牌').toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('body'), 'CP4-2 待优化计数').toContainText('您有 2 项待优化');
+    await count('CP4-2', 2);
     await checkpointShot(page, testInfo, 'CP4-2 安全中心');
   });
 
@@ -571,12 +582,13 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP9-3
     await expect(tool(page, '安全邮箱', '已完成'), 'CP9-3 安全邮箱').toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('body'), 'CP9-3 待优化计数').toContainText('您有 1 项待优化');
+    await count('CP9-3', 1);
     await checkpointShot(page, testInfo, 'CP9-3 安全中心');
   });
 
   await seg('S10', '绑定安全手机号', ['S3', 'S4'], async () => {
     await gotoSecurityCenter(page);
+    await expect(tool(page, '安全手机号', '尚未绑定'), 'S10 安全中心没有「安全手机号 尚未绑定」入口').toBeVisible({ timeout: 15_000 });
     await tool(page, '安全手机号', '尚未绑定').click();
     await securityVerify(page, totpSecret);
     await page.getByRole('textbox', { name: '请输入手机号码', exact: true }).fill(p.phone);
@@ -607,12 +619,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   if (admin) await (admin as Page).context().close().catch(() => {});
 
-  testInfo.annotations.push({
-    type: '段结果',
-    description: Object.entries(results)
-      .map(([k, v]) => `${k} ${v}`)
-      .join('；'),
-  });
+  const summary = Object.entries(results)
+    .map(([k, v]) => `${k} ${v === 'PASS' && countFailed.has(k) ? 'FAIL（仅计数不符）' : v}`)
+    .join('；');
+  testInfo.annotations.push({ type: '段结果', description: summary });
+  console.log(`[段结果] ${summary}`);
   const pops = popupLog(page).filter((e) => e.layer === 2);
   if (pops.length) testInfo.annotations.push({ type: '未登记弹窗（请登记到 _lib/popups.ts）', description: pops.map((e) => `${e.name} → ${e.action}`).join('；') });
   if (unstable.length) testInfo.annotations.push({ type: '不稳定（toast 未捕获）', description: unstable.join('；') });
