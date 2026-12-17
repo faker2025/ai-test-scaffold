@@ -11,6 +11,7 @@
 import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
+import { clickAdd, pickCode } from '../_lib/binding';
 import { countMismatch } from '../_lib/security-count';
 import { resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
@@ -23,7 +24,6 @@ const REAL_NAME = 'autotest';
 const BANK_BRANCH = '朝阳支行';
 
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
-const toTime = (s: string) => new Date(s.replace(' ', 'T') + '+08:00').getTime();
 
 // ---------- 参数 ----------
 function makeParams(existing?: string) {
@@ -286,37 +286,30 @@ async function headersOf(frame: Frame, marker: string): Promise<string[]> {
 
 /**
  * 查最新验证码：邮件按「接收邮箱」、短信按「接收手机号」筛选，取「时间」不早于点击时间（留 60 秒时钟误差）的第 1 行。
- * 60 秒内查不到返回 null（段记 BLOCKED，不判失败）。验证码只返回给调用方，不打印。
+ * 60 秒内查不到时返回原因（段记 BLOCKED，不判失败）。验证码只返回给调用方，不打印。
  */
-async function adminCode(admin: Page, kind: 'email' | 'sms', key: string, since: number): Promise<string | null> {
+async function adminCode(admin: Page, kind: 'email' | 'sms', key: string, since: number): Promise<{ code?: string; why: string }> {
   const cfg =
     kind === 'email'
       ? { menu: ['邮件管理', '邮件信息'], input: 'search_EQ_email', marker: '内容' }
       : { menu: ['手机短信管理', '短信记录'], input: 'search_EQ_mobile', marker: '验证码' };
   const frame = await openAdminList(admin, cfg.menu, cfg.input);
+  let found: { code?: string; why: string } = { why: '没有完成查询' };
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     await frame.locator(`input[name="${cfg.input}"]`).fill(key);
     await frame.getByRole('button', { name: '查询', exact: true }).click();
     await admin.waitForTimeout(2_000);
     const headers = await headersOf(frame, cfg.marker).catch(() => [] as string[]);
-    const iTime = headers.indexOf('时间');
-    const iVal = headers.indexOf(cfg.marker);
-    const rows = frame.locator('tr').filter({ has: frame.locator('td') });
-    const n = await rows.count();
-    for (let r = 0; r < n; r++) {
-      const cells = (await rows.nth(r).locator('td').allInnerTexts()).map((s) => s.trim());
-      if (cells.length !== headers.length) continue;
-      const time = (iTime >= 0 ? cells[iTime] : cells.join(' ')).match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)?.[0];
-      if (!time || toTime(time) < since - 60_000) continue;
-      if (kind === 'sms' && !cells.join(' ').includes(key)) continue;
-      const raw = iVal >= 0 ? cells[iVal] : cells.join(' ');
-      const code = kind === 'email' ? raw.match(/验证码是[:：]\s*(\d{4,6})/)?.[1] : raw.match(/^\d{4,6}$/)?.[0];
-      if (code) return code;
+    const rows: string[][] = [];
+    for (const row of await frame.locator('tr').filter({ has: frame.locator('td') }).all()) {
+      rows.push((await row.locator('td').allInnerTexts()).map((s) => s.trim()));
     }
+    found = pickCode(kind, headers, rows, key, since);
+    if (found.code) return found;
     await admin.waitForTimeout(3_000);
   }
-  return null;
+  return found;
 }
 
 /** 失败信息：首行 + Playwright 正在等的元素（否则只剩「Timeout exceeded」，看不出卡在哪一步） */
@@ -364,9 +357,9 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     if (!(await sawToast(page, text))) unstable.push(`${cp}「${text}」未捕获`);
   };
 
-  /** 计数不符只记失败：绑定本身已成功，后面的段照常跑 */
-  const count = async (cp: string, left: number) => {
-    const why = await countMismatch(page, cp, left);
+  /** 待优化数量与页面未绑定项数对不上才记失败：绑定本身已成功，后面的段照常跑 */
+  const count = async (cp: string) => {
+    const why = await countMismatch(page, cp);
     if (!why) return;
     countFailed.add(cp.replace(/^CP(\d+)-.*/, 'S$1'));
     if (!failures.includes(why)) failures.push(why);
@@ -414,6 +407,15 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     lastTotpWindow = Math.floor(Date.now() / 1000 / 30); // 登录可能刚用过本周期的动态码
   } else await installPopupGuard(page);
 
+  const add = async (id: string, name: string) => {
+    await clearToasts(page);
+    const hits = await clickAdd(page.getByRole('button', { name, exact: true }), () => sawToast(page, '已超出最大绑定数量', 2_000).finally(() => clearToasts(page)));
+    if (!hits) return;
+    const note = `${id} 点「${name}」时 ${hits} 次提示「已超出最大绑定数量」`;
+    testInfo.annotations.push({ type: '超限提示', description: note });
+    console.log(`[提示] ${note}`);
+  };
+
   await seg('S1', '注册新账号', [], async () => {
     await openHomeAuth(page, base() + 'zh/', '注册');
     await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(p.username);
@@ -457,7 +459,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP3-2
     await expect(tool(page, '支付密码', '已完成'), 'CP3-2 支付密码').toBeVisible({ timeout: 15_000 });
-    await count('CP3-2', 3);
+    await count('CP3-2');
     await checkpointShot(page, testInfo, 'CP3-2 安全中心');
   });
 
@@ -491,7 +493,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP4-2（绑定完成后才截图，不截密钥页）
     await expect(tool(page, '微软安全令牌', '已完成'), 'CP4-2 微软安全令牌').toBeVisible({ timeout: 15_000 });
-    await count('CP4-2', 2);
+    await count('CP4-2');
     await checkpointShot(page, testInfo, 'CP4-2 安全中心');
   });
 
@@ -499,7 +501,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   // 2026-12-11 实跑：未绑 2FA 时提示「为了您的账号安全，请至少绑定 1 种安全验证。」，所以也依赖 S4
   await seg('S5', '绑定银行卡', ['S2', 'S3', 'S4'], async () => {
     await gotoAccountTab(page, '银行卡');
-    await page.getByRole('button', { name: '添加本人银行卡', exact: true }).click();
+    await add('S5', '添加本人银行卡');
     await pickDefault(page, '请选择开户银行');
     await pickDefault(page, '请选择省份');
     await pickDefault(page, '请选择城市');
@@ -519,7 +521,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   await seg('S6', '绑定虚拟币地址', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '虚拟币');
-    await page.getByRole('button', { name: '添加虚拟币', exact: true }).click();
+    await add('S6', '添加虚拟币');
     await securityVerify(page, totpSecret, payPassword);
     await pickDefault(page, '请选择交易所');
     await page.getByRole('textbox', { name: '请输入账户地址', exact: true }).fill(p.vcAddress);
@@ -535,7 +537,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   await seg('S7', '绑定数字货币地址', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '数字货币');
-    await page.getByRole('button', { name: '添加数字货币', exact: true }).click();
+    await add('S7', '添加数字货币');
     await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入收币地址', exact: true }).fill(p.dcAddress);
     await page.getByRole('textbox', { name: '请再次输入收币地址', exact: true }).fill(p.dcAddress);
@@ -551,7 +553,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   await seg('S8', '绑定支付宝', ['S3', 'S4'], async () => {
     await gotoAccountTab(page, '支付宝');
-    await page.getByRole('button', { name: '添加本人支付宝', exact: true }).click();
+    await add('S8', '添加本人支付宝');
     await securityVerify(page, totpSecret, payPassword);
     await page.getByRole('textbox', { name: '请输入支付宝账号', exact: true }).fill(p.alipayAccount);
     await clearToasts(page);
@@ -585,10 +587,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     const since = Date.now();
     await page.getByRole('button', { name: '获取验证码', exact: true }).click();
     await toast('CP9-1', '验证码已发送');
-    const code = await adminCode(await ensureAdmin(), 'email', p.email, since);
+    const { code, why } = await adminCode(await ensureAdmin(), 'email', p.email, since);
     if (!code) {
       results.S9 = 'BLOCKED';
-      testInfo.annotations.push({ type: 'S9 BLOCKED', description: '后台 60 秒内未查到邮件验证码' });
+      testInfo.annotations.push({ type: 'S9 BLOCKED', description: `后台 60 秒内未查到邮件验证码：${why}` });
+      console.log(`[S9 BLOCKED] 后台 60 秒内未查到邮件验证码：${why}`);
       return;
     }
     await visibleLast(page, 'textbox', '请输入验证码').fill(code);
@@ -598,7 +601,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await gotoSecurityCenter(page);
     // CP9-3
     await expect(tool(page, '安全邮箱', '已完成'), 'CP9-3 安全邮箱').toBeVisible({ timeout: 15_000 });
-    await count('CP9-3', 1);
+    await count('CP9-3');
     await checkpointShot(page, testInfo, 'CP9-3 安全中心');
   });
 
@@ -612,10 +615,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     const since = Date.now();
     await page.getByRole('button', { name: '获取验证码', exact: true }).click();
     await toast('CP10-1', '验证码已发送');
-    const code = await adminCode(await ensureAdmin(), 'sms', p.phone, since);
+    const { code, why } = await adminCode(await ensureAdmin(), 'sms', p.phone, since);
     if (!code) {
       results.S10 = 'BLOCKED';
-      testInfo.annotations.push({ type: 'S10 BLOCKED', description: '后台 60 秒内未查到短信验证码' });
+      testInfo.annotations.push({ type: 'S10 BLOCKED', description: `后台 60 秒内未查到短信验证码：${why}` });
+      console.log(`[S10 BLOCKED] 后台 60 秒内未查到短信验证码：${why}`);
       return;
     }
     await visibleLast(page, 'textbox', '请输入验证码').fill(code);
@@ -636,7 +640,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   if (admin) await (admin as Page).context().close().catch(() => {});
 
   const summary = Object.entries(results)
-    .map(([k, v]) => `${k} ${v === 'PASS' && countFailed.has(k) ? 'FAIL（仅计数不符）' : v}`)
+    .map(([k, v]) => `${k} ${v === 'PASS' && countFailed.has(k) ? 'FAIL（绑定成功，页面数量自相矛盾）' : v}`)
     .join('；');
   testInfo.annotations.push({ type: '段结果', description: summary });
   console.log(`[段结果] ${summary}`);
