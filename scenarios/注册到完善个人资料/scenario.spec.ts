@@ -7,7 +7,8 @@
 // 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码只放在局部变量里，不打印、不写文件、不截图。
 // 后台只查询，不点「编辑」「删除」「冻结」。
 import * as fs from 'node:fs';
-import { test, expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { test } from '../_lib/browser';
 import { checkpointShot, env, fakePhone, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';

@@ -3,6 +3,7 @@
 import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
@@ -25,7 +26,7 @@ function reason(err: unknown) {
     !/密钥|密码|令牌|验证码|\d{7,}/.test(first) ? first : '页面控件、网络或身份校验未完成，需核对本段证据';
 }
 
-test('体育单关串关与资金对账', async ({ playwright, headless }, info) => {
+test('体育单关串关与资金对账', async ({ headless }, info) => {
   test.skip(info.project.name !== 'h5', '体育页仅使用 H5 入口');
   const plan = planFrom(process.env);
   const resume = plan.mode === 'resume';
@@ -83,7 +84,7 @@ test('体育单关串关与资金对账', async ({ playwright, headless }, info)
         ledger = SportsLedger.read(root, plan.run, member, plan.reviewed ? 'reviewed' : 'check');
       }
       log('PASS', 'CP1-1 ' + env('TESTENV_NAME') + ' 配置与模式校验通过');
-      pc = await playwright.chromium.launch({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
+      pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false });
       expect(await isAdminLoggedIn(admin)).toBe(true);
@@ -94,7 +95,7 @@ test('体育单关串关与资金对账', async ({ playwright, headless }, info)
         log('PASS', '原单均已核实，仅执行剩余 ' + (4 - ledger.orders.length) + ' 张');
       }
       if (review || create) {
-        mobile = await playwright.chromium.launch({ channel: info.project.use.channel ?? 'chrome', headless });
+        mobile = await openBrowser({ channel: info.project.use.channel ?? 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 730 }, isMobile: true, hasTouch: true,
           deviceScaleFactor: 1, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
         await loginMember(h5);

@@ -10,7 +10,8 @@
 // 复现某次的随机渠道：设置 SCENARIO_SEED=<执行记录里的 seed>
 //
 // 只读 TESTENV_* 变量，不写明文；后台只查询，不点任何审核 / 冲正 / 锁定按钮。
-import { test, expect, type Page, type Frame, type Browser, type Locator } from '@playwright/test';
+import { expect, type Page, type Frame, type Browser, type Locator } from '@playwright/test';
+import { test } from '../_lib/browser';
 import { env, checkpointShot, totp } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import * as fs from 'node:fs';

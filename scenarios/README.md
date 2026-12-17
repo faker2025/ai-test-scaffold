@@ -77,6 +77,12 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 - 流水按环境区分会员，`--check` 和 `--resume` 必须用原轮次的环境。各环境共用轮次编号，用过的不能再用。
 - 投注场景目前只在 UAT 实测过。换到其他环境先跑 `--review`，再跑 `--new`。
 
+### 使用受管浏览器
+
+默认由脚本启动本机 Chrome。公司机器人的机器只允许用受管 Chrome，这时用 `caio-test-resources run` 包住场景命令，脚本读到它注入的 `CAIO_TEST_BROWSER_ENDPOINT` 后改为连接，不再自己启动。实现在 [browser.ts](_lib/browser.ts)，新场景用 `page` / `browser` 夹具时从这里导入 `test`。
+
+连接受管 Chrome 时，网络和代理由那台 Chrome 决定，投注场景后台原有的「不走代理」设置不生效。
+
 ### 固定流水目录
 
 两场景靠本机流水防止重复投注，默认存在仓库内的 `.playwright-mcp/`。机器人每次新建工作区、或会清理旧工作区的机器，须把流水固定到仓库外，否则新工作区看不到旧单。

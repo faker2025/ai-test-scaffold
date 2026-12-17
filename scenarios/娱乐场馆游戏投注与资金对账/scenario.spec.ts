@@ -3,6 +3,7 @@
 // npm run scenario:venues -- --preview
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, reviewZeroWallet, type Wallet } from './wallet';
@@ -37,7 +38,7 @@ function preflight() {
   }
 }
 
-test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ playwright, headless }, info) => {
+test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }, info) => {
   test.skip(info.project.name !== 'h5', 'H5 为唯一入口，PC 会话在同一测试内创建');
   const plan = planFrom(process.env);
   const dry = plan.mode === 'preview';
@@ -71,10 +72,10 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ playwright
         requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在环境配置范围内');
       }
       // 预演和锁冲突不启动浏览器。后台经公司测试网络直连，前台沿用默认网络。
-      pc = await playwright.chromium.launch({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
+      pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
       if (front) {
-        mobile = await playwright.chromium.launch({ channel: 'chrome', headless });
+        mobile = await openBrowser({ channel: 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
           isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
         await loginMember(h5);
