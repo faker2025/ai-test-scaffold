@@ -1,0 +1,16 @@
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+test-env.toml
+
+# Playwright MCP 登录态与输出（含 Cookie，禁止入库）
+.playwright-mcp/
+
+# 场景回归：原始录制含录制时输入的数据，只保留整理后的 scenario.md / scenario.spec.ts
+scenarios/*/recordings/
+node_modules/
+
+# 实测截图可能含未公开页面，不入库
+examples/*/evidence/

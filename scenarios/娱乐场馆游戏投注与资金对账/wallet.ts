@@ -1,0 +1,517 @@
+// OP7 UAT 前台 S1/S2/S3/S5。金额单位为元，账变用分比较。这里没有手动转账或游戏提交操作。
+import { expect, type Page } from '@playwright/test';
+import { env, totp } from '../_lib/testenv';
+import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
+import type { Attempt, Shot, Venue } from './model';
+import { isSports, openingAfterReturn, precision, settleSlot, slotDisplayMatches, slotOpening, sportsAfter, sportsEntryMatches,
+  sportsOpening, units } from './accounting';
+import { visiblePatch, visibleCard, type Box } from './vision';
+
+export type Wallet = { main: number; game: number; at: number; enabled: boolean; priorReturn?: number };
+const mainReference = 'wallet-history.png';
+const historyReference = 'history-back.png';
+const recoveryGap = 6_000;
+const gameReference = 'balance-close.png';
+const ppReference = 'slot-stake.png';
+const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
+const text = (page: Page, label: string) => page.getByText(label, { exact: true }).filter({ visible: true });
+const body = (page: Page) => page.locator('body').innerText();
+const cents = (amount: number) => Math.round(amount * 100);
+
+function requireSite(page: Page) {
+  if (new URL(page.url()).origin !== new URL(base()).origin) throw Error('H5 站点不匹配');
+}
+
+async function mine(page: Page) {
+  requireSite(page);
+  if (!(await text(page, '中心钱包').isVisible())) {
+    await page.goto(base() + 'zh/mine/mine_h5', { waitUntil: 'domcontentloaded' });
+  }
+  await text(page, '中心钱包').waitFor({ timeout: 75_000 });
+  await dismissPopups(page);
+  requireSite(page);
+  const member = env('TESTENV_ACCOUNTS_CASH_USER_USERNAME');
+  await expect.poll(async () => (await body(page)).split('\n').some(s => s.trim() === member),
+    { timeout: 15_000, message: 'CP1-2 我的页会员与授权账号不符' }).toBe(true);
+}
+
+export async function loginMember(page: Page): Promise<void> {
+  await installPopupGuard(page);
+  await openHomeAuth(page, base() + 'zh/', '登录');
+  requireSite(page);
+  const form = page.getByRole('textbox', { name: '请输入用户名', exact: true });
+  const password = page.getByRole('textbox', { name: '请输入密码', exact: true });
+  const payment = page.getByPlaceholder('请输入支付密码');
+  const verify = page.getByRole('button', { name: '验证并继续', exact: true });
+  const identity = text(page, '请选择一种已绑定的安全方式完成验证');
+  const code = page.getByRole('textbox', { name: '请输入验证码' }).last();
+  try {
+    await form.fill(env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'));
+    await password.fill(env('TESTENV_ACCOUNTS_CASH_USER_PASSWORD'));
+    await page.getByRole('button', { name: '登录', exact: true }).nth(1).click();
+    await expect.poll(async () => await payment.isVisible() || await identity.isVisible() || !await form.isVisible(),
+      { timeout: 120_000 }).toBe(true);
+    if (await payment.isVisible()) {
+      requireSite(page);
+      await payment.fill(env('TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD'));
+      await verify.click();
+      await expect(payment).toBeHidden({ timeout: 120_000 });
+    }
+    await expect.poll(async () => await identity.isVisible() || !await form.isVisible(), { timeout: 120_000 }).toBe(true);
+    if (await identity.isVisible()) {
+      requireSite(page);
+      await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
+      await code.waitFor({ timeout: 30_000 });
+      await code.fill(await totp('TESTENV_ACCOUNTS_CASH_USER_TOTP_SECRET'));
+      await page.getByRole('button', { name: /^(提交|验证并继续|确认|下一步)$/ }).last().click();
+      await expect(code).toBeHidden({ timeout: 120_000 });
+    }
+    await expect(form).toBeHidden({ timeout: 120_000 });
+  } catch {
+    for (const input of [code, payment, password, form]) {
+      if (await input.isVisible().catch(() => false)) await input.fill('', { timeout: 1000 }).catch(() => {});
+    }
+    throw Error('CP1-2 H5 会员登录或身份验证未完成，未重试');
+  }
+  await dismissPopups(page);
+  await mine(page);
+}
+
+function amount(value?: string): number | undefined {
+  if (!value || !/^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(value)) return;
+  const n = Number(value.replaceAll(',', ''));
+  if (Number.isSafeInteger(cents(n))) return n;
+}
+
+function readPair(source: string, mainLabel: string, gameLabel: string) {
+  const values = source.replace(/余额[：:]/g, '余额\n').split('\n').map(s => s.trim()).filter(Boolean);
+  const read = (label: string) => {
+    const idx = values.indexOf(label);
+    if (idx >= 0 && idx === values.lastIndexOf(label)) return amount(values[idx + 1]);
+  };
+  const main = read(mainLabel), game = read(gameLabel);
+  return main === undefined || game === undefined ? null : { main, game };
+}
+
+type ExitCheck = { shot: Shot; expectedUnits?: number; timeout: number };
+
+async function transferPage(page: Page, venue: Venue, exit?: ExitCheck) {
+  requireSite(page);
+  const label = text(page, '自动转账');
+  // 从交易记录返回时只等原页恢复，不再经「我的」打开一次转账页。
+  if (exit?.expectedUnits === undefined && !await label.isVisible()) {
+    await mine(page);
+    await text(page, '转账').click();
+  }
+  await label.waitFor({ timeout: exit?.timeout ?? 75_000 });
+  // 同页「隐藏无余额场馆」也是 switch，只允许操作自动转账标签最近一层内的唯一开关。
+  const toggle = label.locator('xpath=ancestor::*[.//*[@role="switch"]][1]').getByRole('switch');
+  await expect(toggle).toHaveCount(1);
+  let captured = false;
+  const snapshot = async () => {
+    requireSite(page);
+    const source = await body(page);
+    if (exit && /处理中|操作(?:太|过于)?频繁|[5５五]\s*秒(?:内|后)|请勿重复点击/.test(source)) {
+      if (!captured) {
+        await exit.shot(exit.expectedUnits === undefined ? 'cp-5-2-busy' : 'cp-5-2-return-busy');
+        captured = true;
+      }
+      return null;
+    }
+    const balance = readPair(source, '余额', venue);
+    if (exit?.expectedUnits !== undefined && (!balance || units(balance.main) !== exit.expectedUnits)) return null;
+    const flag = await toggle.getAttribute('aria-checked');
+    return balance && (flag === 'true' || flag === 'false') ? { ...balance, enabled: flag === 'true' } : null;
+  };
+  const reading: { last: Awaited<ReturnType<typeof snapshot>> } = { last: null };
+  await expect.poll(async () => {
+    const prior = reading.last;
+    const now = await snapshot();
+    const stable = now !== null && now.enabled === prior?.enabled && now.main === prior.main && now.game === prior.game;
+    reading.last = now;
+    return stable;
+  }, {
+    message: exit ? 'CP5-2 仍在处理、钱包未稳定或主账户实收不符，停止并人工核对'
+      : 'CP2-2 等待开关、中心和场馆余额稳定，缺失金额不按零处理',
+    intervals: [600], timeout: exit?.timeout ?? 75_000,
+  }).toBe(true);
+  const balance = reading.last;
+  if (!balance) throw Error('钱包余额或开关未加载');
+  return { ...balance, toggle };
+}
+
+export async function baseline(page: Page, venue: Venue, shot: Shot, enable = false): Promise<Wallet> {
+  const { toggle, enabled, main, game } = await transferPage(page, venue);
+  const at = Date.now();
+  await text(page, venue).scrollIntoViewIfNeeded();
+  await shot('cp-2-2-wallet');
+  await toggle.scrollIntoViewIfNeeded();
+  if (!enabled && enable) {
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await toggle.click();
+  }
+  if (enable) await expect(toggle, 'CP2-1 自动转账未开启').toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
+  await shot('cp-2-1-switch');
+  const current = await toggle.getAttribute('aria-checked');
+  if (current !== 'true' && current !== 'false') throw Error('CP2-1 自动转账状态不可读');
+  const refreshed = readPair(await body(page), '余额', venue);
+  // 记录切换开关期间的独立回收，离场时还须找到对应已完成的转出。
+  if (enable && isSports(venue) && refreshed && refreshed.main > main) {
+    const priorReturn = (units(refreshed.main) - units(main)) / precision;
+    const opening = openingAfterReturn(game, priorReturn, refreshed.game);
+    return { main, game: opening, at, enabled: current === 'true', priorReturn };
+  }
+  expect(refreshed, 'CP2-2 离开钱包前余额发生变动').toEqual({ main, game });
+  return { main, game, at: isSports(venue) ? at : Date.now(), enabled: current === 'true' };
+}
+
+// 返回、记录和关闭只有图标。逐次在当前视口核对图标，未识别时停止。
+async function icon(page: Page, ref: string, box: Box) {
+  const point = await visiblePatch(page, ref, box);
+  if (!point) throw Error('导航图标未能确认，停止点击');
+  await page.mouse.click(point.x, point.y);
+}
+
+async function closeBalance(page: Page) {
+  if (!(await text(page, '当前游戏余额').isVisible())) return;
+  await icon(page, gameReference, [328, 258, 21, 20]);
+  await expect(text(page, '当前游戏余额')).toBeHidden();
+}
+
+async function inspectBalance(page: Page, before?: Wallet, venue?: Venue, previousTail?: number) {
+  requireSite(page);
+  await text(page, '全屏').waitFor();
+  if (!(await text(page, '当前游戏余额').isVisible())) await text(page, '转账').click();
+  const read = async () => readPair(await body(page), '主账户余额', '当前游戏余额');
+  const valid = (pair: Awaited<ReturnType<typeof read>>) => {
+    if (!pair) return false;
+    if (!before) return true;
+    const debit = cents(before.main) - cents(pair.main);
+    if (venue === 'PP电子') {
+      const ppOpening = previousTail ?? before.game;
+      return debit > 0 && slotDisplayMatches(before.game, ppOpening) &&
+        slotDisplayMatches(pair.game, slotOpening(debit / 100, ppOpening));
+    }
+    if (venue && isSports(venue)) return debit > 0 && sportsEntryMatches(before.game, debit / 100, pair.game);
+    return debit > 0 && debit === cents(pair.game) - cents(before.game);
+  };
+  // 弹窗可能在自动转账完成前取一次快照。仅当两项仍是进场前的旧值时重开一次。
+  let unchangedSince: number | undefined;
+  let reopened = false;
+  await expect.poll(async () => {
+    const pair = await read();
+    if (valid(pair)) return true;
+    if (!before || !venue || reopened || !pair || pair.main !== before.main || pair.game !== before.game) {
+      unchangedSince = undefined;
+      return false;
+    }
+    unchangedSince ??= Date.now();
+    if (Date.now() - unchangedSince < 3000) return false;
+    reopened = true;
+    const title = venue === 'PP电子' ? '小丑珠宝' : venue;
+    await checkVenueFrame(page, title);
+    await closeBalance(page);
+    await checkVenueFrame(page, title);
+    await text(page, '转账').click();
+    await text(page, '当前游戏余额').waitFor();
+    return false;
+  }, {
+    message: 'CP3-1 未取得主账户扣减与游戏余额等额增加证据', timeout: 45_000,
+  }).toBe(true);
+  const pair = await read();
+  if (!pair || !valid(pair)) throw Error('进场钱包数据变化，停止操作');
+  return pair;
+}
+
+export async function readGameBalance(page: Page): Promise<number> {
+  const { game } = await inspectBalance(page);
+  await closeBalance(page);
+  return game;
+}
+
+async function selectGame(page: Page, venue: Venue) {
+  await mine(page);
+  await text(page, '娱乐').click();
+  await text(page, '大厅').first().waitFor();
+  // 首次进娱乐，分组先渲染，指引稍后才出现。仅在分类页处理一次。
+  const skip = text(page, '跳过');
+  await skip.waitFor({ timeout: 1800 }).catch(error => {
+    if (error.name !== 'TimeoutError') throw error;
+  });
+  if (await skip.isVisible()) await skip.click();
+  // 「体育」在底部导航也存在，定位到与大厅、彩票同组的分类。
+  const menu = text(page, '大厅').first().locator('xpath=ancestor::*[.//*[normalize-space(.)="彩票"]][1]');
+  const group = venue.slice(-2);
+  await menu.getByText(group, { exact: true }).click();
+  if (venue === 'PP电子') {
+    await text(page, '全部场馆').click();
+    await text(page, 'PP电子').click();
+    const search = text(page, '请输入游戏名称');
+    await search.waitFor();
+    await search.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await card(page, '小丑珠宝');
+    await text(page, '游戏详情').waitFor();
+    await expect(text(page, '小丑珠宝').first()).toBeVisible();
+    await expect(text(page, 'PP电子').first()).toBeVisible();
+    await text(page, '真钱游戏').click();
+  } else if (venue === 'OP体育' || venue === 'EB体育' || venue === 'OP电竞') {
+    await text(page, group === '体育' ? '体育赛事' : '电子竞技').first().waitFor();
+    await card(page, venue);
+  } else {
+    await text(page, venue).click();
+  }
+}
+
+async function card(page: Page, name: 'OP体育' | 'EB体育' | 'OP电竞' | '小丑珠宝') {
+  const entry = text(page, name).or(page.getByRole('img', { name, exact: true }));
+  if (await entry.count() === 1 && await entry.isVisible()) {
+    await entry.click();
+    return;
+  }
+  await expect.poll(async () => !!await visibleCard(page, name), { message: '未能唯一识别目标场馆或游戏卡片', timeout: 15_000 }).toBe(true);
+  const point = await visibleCard(page, name);
+  if (!point) throw Error('入口已变化');
+  await page.mouse.click(point.x, point.y);
+}
+
+async function gameReady(page: Page, venue: Venue, incoming?: number) {
+  const markers: Record<Venue, RegExp> = {
+    'OP体育': /早盘/, 'EB体育': /早盘/, 'OP电竞': /早盘/, '双赢棋牌': /二人麻将|3017/,
+    'EB真人': /已经将您的CNY|全部桌台|限红/, 'OP彩票': /经典彩票[\s\S]*即开彩/, 'PP电子': /小丑珠宝/,
+  };
+  await expect.poll(async () => {
+    const frames = page.frames().filter(f => f !== page.mainFrame());
+    const texts = await Promise.all(frames.map(f => f.locator('body').innerText({ timeout: 1000 }).catch(() => '')));
+    if (texts.some(t => /访问受?限制|登录限制|access restricted|^\s*(403|416)\b/i.test(t))) throw Error('场馆访问受限');
+    if (venue === 'PP电子') {
+      return frames.length > 0 && !!await visiblePatch(page, ppReference, [164, 480, 66, 63])
+        && !!await visiblePatch(page, ppReference, [170, 411, 48, 20]);
+    }
+    const index = texts.findIndex(t => markers[venue].test(t));
+    if (index === -1) return false;
+    if (incoming !== undefined && venue === 'EB真人' && texts[index].includes('已经将您的CNY')) {
+      const conversion = /已经将您的CNY([\d,.]+)转换为游戏币([\d,.]+)兑换比例[:：]1CNY=1游戏币/.exec(texts[index].replace(/\s/g, ''));
+      if (!conversion || amount(conversion[1]) !== incoming || amount(conversion[2]) !== incoming) throw Error('场馆转换提示不匹配');
+      const ok = frames[index].getByText('确定', { exact: true });
+      await ok.click();
+      await expect(ok).toBeHidden();
+    }
+    return true;
+  }, { message: 'CP3-2 场馆内容尚未就绪', timeout: 60_000 }).toBe(true);
+}
+
+async function checkVenueFrame(page: Page, title: string) {
+  requireSite(page);
+  await expect.poll(async () => (await body(page)).trimStart().startsWith(title + '\n') &&
+    await text(page, '全屏').isVisible(), { timeout: 45_000, message: '场馆外框与预选场馆不一致' }).toBe(true);
+}
+
+export async function enterVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, previousTail?: number) {
+  if (!before.enabled) throw Error('自动转账未开启，禁止进场');
+  await selectGame(page, venue);
+  const title = venue === 'PP电子' ? '小丑珠宝' : venue;
+  await checkVenueFrame(page, title);
+  // 先等场馆出现。真人兑换确认必须留到下方取得实际转入额之后。
+  if (isSports(venue) || venue === 'EB真人') await gameReady(page, venue);
+  const pair = await inspectBalance(page, before, venue, previousTail);
+  await checkVenueFrame(page, title);
+  const incoming = (cents(before.main) - cents(pair.main)) / 100;
+  await shot('cp-3-1-in');
+  await closeBalance(page);
+  await gameReady(page, venue, incoming);
+  await shot('cp-3-2-game', page.frames().slice(1).flatMap(f =>
+    [f.getByText(env('TESTENV_ACCOUNTS_CASH_USER_USERNAME')), f.getByText(/PLAYER[0-9]+/i)]));
+  return { netDebit: incoming, game: pair.game };
+}
+
+const exitIcons: Partial<Record<Venue, string>> = {
+  'OP体育': 'back-op-sports.png',
+  'EB体育': 'back-eb-sports.png',
+  'OP电竞': 'back-op-esports.png',
+  'EB真人': 'back-eb-live.png',
+  'PP电子': 'slot-stake.png',
+  'OP彩票': 'back-op-lottery.png',
+};
+
+async function exitGame(page: Page, venue: Venue) {
+  requireSite(page);
+  await closeBalance(page);
+  if (!await text(page, '全屏').isVisible()) return;
+  await text(page, '全屏').scrollIntoViewIfNeeded();
+  const reference = exitIcons[venue];
+  if (!reference) throw Error('无法确认该场馆的返回图标');
+  if (!await text(page, '离开').isVisible()) await icon(page, reference, [13, 17, 14, 20]);
+  await expect(page.getByText(/确定离开游戏吗/)).toBeVisible();
+  await text(page, '离开').click();
+  await expect(text(page, '全屏')).toBeHidden();
+  // 离场会触发自动回收，避开页面提示的 5 秒操作限制。
+  await page.waitForTimeout(recoveryGap);
+}
+
+// 历史派彩可能先回主账户。按时间而非列表位置拆开转入前回收和离场转回。
+export function transferAmounts(source: string, venue: Venue, at: number):
+    { incoming: number; returned: number | null; priorReturn?: number } | null {
+  const rows = source.split('\n').map(s => s.trim()).filter(Boolean);
+  let incoming: number | undefined, inAt = 0;
+  const credits: { time: number; value: number }[] = [];
+  for (const [i, label] of rows.entries()) {
+    const entry = label === '主账号->' + venue;
+    if (!entry && label !== venue + '->主账号') continue;
+    const time = Date.parse(rows[i + 1]?.replace(' ', 'T') + '+08:00');
+    if (!Number.isFinite(time)) throw Error('CP5-1 转账时间无法解析');
+    if (time < Math.floor(at / 1000) * 1000) continue;
+    const value = rows[i + 2];
+    const number = value && amount(entry ? value.replace(/^-/, '') : value);
+    if (!number || entry !== value.startsWith('-') || rows[i + 3] !== '已完成') return null;
+    if (entry) {
+      if (incoming !== undefined) throw Error('CP5-1 有多笔转入，无法唯一核对');
+      incoming = number;
+      inAt = time;
+    } else {
+      credits.push({ time, value: number });
+    }
+  }
+  if (incoming === undefined) return null;
+  const prior = credits.filter(c => c.time < inAt);
+  const exit = credits.filter(c => c.time >= inAt);
+  if (prior.length > 1 || exit.length > 1) throw Error('CP5-2 有多笔转出，无法唯一核对');
+  if (prior.length && !isSports(venue)) return null;
+  if (isSports(venue) && exit[0]?.time === inAt) throw Error('CP5-2 转入和转出同秒，无法确认先后');
+  const returned = exit.length ? exit[0].value : null;
+  return prior.length ? { incoming, returned, priorReturn: prior[0].value } : { incoming, returned };
+}
+
+// 转账页可能同时显示两个 0。只读复核时另取当日转账列表和「我的」两个钱包，不点击回收。
+export async function reviewZeroWallet(page: Page, shot: Shot) {
+  requireSite(page);
+  await icon(page, mainReference, [330, 13, 21, 21]);
+  await text(page, '交易记录').waitFor();
+  await expect.poll(async () => /已完成|暂无记录|暂无数据/.test(await body(page)),
+    { timeout: 15000, message: '未读到当日转账记录' }).toBe(true);
+  await shot('cp-2-2-review-history');
+  await mine(page);
+  const read = async () => {
+    const content = await body(page);
+    const center = amount(/([\d,]+\.\d{2})\s*\n\s*中心钱包/.exec(content)?.[1]);
+    const locked = amount(/([\d,]+\.\d{2})\s*\n\s*锁定钱包/.exec(content)?.[1]);
+    if (center !== undefined && locked !== undefined) return { center, locked };
+  };
+  await expect.poll(read, {message:'我的页中心或锁定余额尚未加载', timeout: 25000}).toBeDefined();
+  const result = await read();
+  if (!result) throw Error('中心或锁定余额不稳定');
+  return result;
+}
+
+export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, timeout = 30_000) {
+  await exitGame(page, venue);
+  try {
+    await transferPage(page, venue, { shot, timeout });
+    const earliestReturn = Date.now() + recoveryGap;
+    await shot('cp-5-2-initial');
+    await icon(page, mainReference, [330, 13, 21, 21]);
+    const history = text(page, '交易记录');
+    await history.waitFor();
+    const read = async () => transferAmounts(await body(page), venue, before.at);
+    await expect.poll(async () => (await read())?.returned != null, {
+      message: 'CP5-1 无法确认本轮自动转入和离场转回，保留原始记录核对', timeout,
+    }).toBe(true);
+    await shot('cp-5-1-history');
+    // 交易记录可能先于钱包更新。仅从记录页返回一次，避免短时间再次触发回收。
+    const wait = earliestReturn - Date.now();
+    if (wait > 0) await page.waitForTimeout(wait);
+    requireSite(page);
+    const result = await read();
+    if (result?.returned == null) throw Error('CP5-1 转账记录变化，需人工核实');
+    const expectedUnits = units(before.main) + units(result.priorReturn ?? 0) - units(result.incoming) + units(result.returned);
+    await icon(page, historyReference, [13, 14, 15, 21]);
+    await expect(history).toBeHidden();
+    const { main, game } = await transferPage(page, venue, { shot, timeout, expectedUnits });
+    await text(page, venue).scrollIntoViewIfNeeded();
+    await shot('cp-5-2-after');
+    return { main, game, ...result };
+  } catch (error) {
+    await shot('cp-5-review');
+    throw error;
+  }
+}
+
+// 彩票以场馆原生账变为准，PP 以转入、上轮尾款和逐笔后台派彩核算。其他场馆不适用。
+export function venueTail(venue: 'OP彩票' | 'PP电子', attempts: readonly Attempt[], incoming: number, returned: number) {
+  if (!attempts.length || units(incoming) === 0) throw Error('CP5-2 缺少转入或逐笔账变');
+  const pp = venue === 'PP电子';
+  let balance = units(pp ? attempts[0].slotBalance?.before : attempts[0].before);
+  const opening = balance - units(incoming);
+  if (opening < 0 || opening >= precision) throw Error('CP5-2 期初余额与本轮转入不符');
+  for (const a of attempts) {
+    const ledger = pp ? a.slotBalance : a;
+    if (a.venue !== venue || a.status !== 'accepted' || units(ledger?.before) !== balance ||
+        units(a.amount) === 0 || units(a.amount) > balance) {
+      throw Error('CP5-2 逐笔账变不连续或存在未决提交');
+    }
+    if (pp) settleSlot(a, balance / precision, a.payout!);
+    balance += units(a.payout) - units(a.amount);
+    if (units(ledger?.after) !== balance) throw Error('CP5-2 扣款、派奖与场馆余额不符');
+  }
+  const whole = balance - balance % precision;
+  const credit = units(returned);
+  // 允许全额回收，或仅转出整数部分。任意少转几分不能当成尾款。
+  if (credit !== balance && credit !== whole) throw Error('CP5-2 转回金额与场馆末笔余额不符');
+  return { opening: opening / precision, closing: (balance - credit) / precision };
+}
+
+// 期初已包含到账派彩。转入前回收只减一次，未知派彩不可用于补差。
+function reconcileSports(before: Wallet, net: number, prior: number, returned: number, game: number,
+    attempts: readonly Attempt[], entryGame?: number) {
+  // 未点击或旧版流水没有原生读数时，只使用明确可见的金额，不从转回差额倒推期初。
+  const exact = [entryGame, attempts[0]?.before].find(value => value !== undefined && !Number.isInteger(value));
+  const first = attempts[0]?.nativeBefore ?? exact ?? (units(before.game) + units(net)) / precision;
+  const opening = sportsOpening(before.game, net, first, 0, entryGame);
+  if (prior && !slotDisplayMatches(prior, opening)) throw Error('CP5-2 转入前回收与期初余额不符');
+  let balance = (units(opening) + units(net)) / precision;
+  for (const a of attempts) balance = sportsAfter(balance, a);
+  const remaining = units(balance) - units(returned);
+  // 兼容场馆保留原有余额的路径。必须看见未回收的原余额，不能放过任意整数差额。
+  const retained = remaining === units(opening) - units(prior) && remaining === units(game);
+  if (!retained && (!slotDisplayMatches(returned, balance) || !slotDisplayMatches(game, remaining / precision))) {
+    throw Error('CP5-2 存在未解释的回收差额，先查单核对');
+  }
+  const closing = (remaining % precision) / precision;
+  const detail = closing && !game ? '（按进场余额及转回金额推算，平台未显示，去向待复核）' : '';
+  return { note: '进出账已核对，场馆期初 ' + opening + '，期末余额 ' + remaining / precision +
+    '，期末尾款 ' + closing + detail, tail: { opening, closing } };
+}
+
+export function reconcileWallet(venue: Venue, before: Wallet, result: Awaited<ReturnType<typeof leaveVenue>>,
+    attempts: readonly Attempt[], netDebit?: number, entryGame?: number): { note: string; tail?: ReturnType<typeof venueTail> } {
+  if (attempts.some(a => a.venue !== venue || a.status !== 'accepted')) {
+    throw Error('CP5-2 存在未决提交或场馆不符，先查单核对');
+  }
+  const prior = result.priorReturn ?? 0;
+  const net = units(result.incoming) - units(prior);
+  if ((prior && !isSports(venue)) || (before.priorReturn !== undefined && before.priorReturn !== prior) ||
+      (netDebit !== undefined && net !== units(netDebit))) {
+    throw Error('CP5-2 本轮转入和前置转回与主账户净扣减不符');
+  }
+  if (result.returned === null || net <= 0 || units(result.returned) === 0 ||
+      units(before.main) < net || units(before.main) - net + units(result.returned) !== units(result.main)) {
+    throw Error('CP5-2 转入、转回与主账户实收不符');
+  }
+  if (isSports(venue)) {
+    return reconcileSports(before, net / precision, prior, result.returned, result.game, attempts, entryGame);
+  }
+  if ((venue === 'OP彩票' || venue === 'PP电子') && attempts.length) {
+    const tail = venueTail(venue, attempts, result.incoming, result.returned);
+    const { opening, closing } = tail;
+    if ((before.game !== 0 && before.game !== opening) || (result.game !== 0 && result.game !== closing)) {
+      throw Error('CP5-2 平台场馆余额与账变不符');
+    }
+    const basis = venue === 'PP电子' ? '后台派彩' : '场馆账变';
+    const detail = closing && !result.game ? '（按' + basis + '及转回金额推算，平台未显示，去向待复核）' : '';
+    return { note: '进出账已核对，' + venue + '期初尾款 ' + opening + '，期末尾款 ' + closing + detail, tail };
+  }
+  const expected = attempts.reduce((sum, a) => sum - units(a.amount) + units(a.payout ?? 0), units(result.incoming));
+  if (expected !== units(result.returned) || units(before.game) !== units(result.game)) {
+    throw Error('CP5-2 存在未解释的回收差额，先查单核对');
+  }
+  return { note: '进出账已核对' };
+}

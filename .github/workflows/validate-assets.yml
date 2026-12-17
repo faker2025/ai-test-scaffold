@@ -1,0 +1,19 @@
+# 校验脚手架资产：结构 / Skill frontmatter / Spec 引用 / task.yaml 引用 /
+# AI 工具入口同步 / Markdown 链接 / 敏感数据 / 用例编号唯一 / 脚本语法
+# 规则全部在 scripts/validate-assets.sh，本地可直接运行同一脚本。
+name: Validate Assets
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate assets
+        run: bash scripts/validate-assets.sh

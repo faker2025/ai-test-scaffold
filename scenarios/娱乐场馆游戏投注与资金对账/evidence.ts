@@ -1,0 +1,84 @@
+import { writeFileSync } from 'node:fs';
+import type { Locator, Page, TestInfo } from '@playwright/test';
+import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
+import { describe, localTime, type Plan } from './run';
+
+// 仅存于本轮私有输出目录。主动留证，禁用未打码的默认失败截图和 trace。
+export class Evidence {
+  lines: string[] = [];
+  pictures: string[] = [];
+  errors: string[] = [];
+  private warnings = 0;
+  constructor(private info: TestInfo, private plan: Plan) {}
+
+  log(stage: string, status: 'PASS' | 'WARN' | 'BLOCKED' | 'SKIP' | '观察', note: string) {
+    const entry = [localTime(), stage, status, note].join(' | ');
+    this.lines.push('| ' + entry + ' |');
+    if (status === 'BLOCKED') this.errors.push(entry);
+    if (status === 'WARN') {
+      this.warnings++;
+      this.info.annotations.push({ type: 'WARN', description: stage + ' ' + note });
+    }
+    console.log(entry);
+  }
+
+  shot(page: Page, venue: Venue | '登录', admin = false): Shot {
+    return async (label: string, masks: Locator[] = []) => {
+      if (!/^[a-z0-9-]+$/i.test(label)) throw Error('检查点名称异常');
+      const name = label + '-' + venue + '-' + (this.pictures.length + 1) + '.png';
+      const mask = [...masks];
+      const accounts = [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME];
+      for (const frame of page.frames()) {
+        mask.push(frame.locator('input[type=password],input[autocomplete=one-time-code],input#code,input#keyCode,img[alt="验证码"]'));
+        for (const account of accounts) if (account) mask.push(frame.getByText(account, { exact: false }));
+        mask.push(frame.getByText(/(?:PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{11,})/i));
+      }
+      if (admin) mask.push(page.locator('header,.dl-header,.ant-layout-header'));
+      const viewport = page.viewportSize();
+      const clip = admin && viewport ? { x: 0, y: 95, width: viewport.width, height: viewport.height - 95 } : undefined;
+      const file = this.info.outputPath(name);
+      await page.screenshot({ path: file, scale: 'css', mask, clip, timeout: 8500 });
+      this.pictures.push(name);
+      await this.info.attach(name, { path: file, contentType: 'image/png' });
+    };
+  }
+
+  async failed(page: Page, stage: string, venue: Venue, admin = false) {
+    if (page.isClosed() || await page.locator('input[type=password]:visible,input#code:visible').count().catch(() => 1)) return;
+    const masks = admin ? page.frames().flatMap(f => [f.locator('.ant-table,.ant-select,input,.ant-dropdown')]) :
+      [page.locator('iframe.game:visible')];
+    await this.shot(page, venue, admin)('fail-' + stage + '-1', masks).catch(() => {});
+  }
+
+  async finish(attempts: Attempt[]) {
+    const warning = this.warnings ? '⚠️ 有 ' + this.warnings + ' 项告警。未满足进场条件，请核对开关及余额。' : '';
+    if (warning) console.warn(warning);
+    const report = [
+      '# 娱乐场馆游戏投注与资金对账 · ' + this.plan.mode + ' ' + this.plan.run, '',
+      ...(warning ? ['> ' + warning, ''] : []),
+      this.plan.mode === 'preview' ? '仅离线预演，未登录，未执行业务步骤。' :
+        'UAT 模拟环境，账号键 cash_user / admin，上海时间。草稿待人工复核。', '',
+      describe(this.plan), '', '| 时间 | 段 | 结果 | 说明 |', '|---|---|---|---|', ...this.lines, '',
+      '## 逐笔流水', '',
+      ...attempts.map((a, index) => '- #' + (index + 1) + ' ' + a.venue + ' ' + localTime(a.at) + ' 计划金额 ' + a.amount +
+        ({ pending: ' 待核，不得补投', 'not-submitted': ' 提交前停止，未提交', booked: ' 人工核实已入账',
+          'not-booked': ' 人工核实未入账', accepted: ' 已受理' })[a.status] +
+        (a.nativeBefore === undefined ? '' : '，提交前场馆原生余额 ' + a.nativeBefore) +
+        (a.submissionKind ? '，提交方式 ' + (a.submissionKind === 'slide' ? '向右滑动' : '点击') : '') +
+        (a.previewOdds === undefined ? '' : '，自动接受设置 ' + oddsLabels[a.oddsPolicy ?? 'unknown'] + '，预览赔率 ' + a.previewOdds +
+          '，回执赔率 ' + (a.receiptOdds ?? '未核') + '，受理时后台赔率 ' + (a.backendOdds ?? '未核')) +
+        (a.before === undefined ? '' : '，显示余额 ' + a.before + ' → ' + a.after) +
+        (a.slotBalance ? '，后台派彩 ' + a.payout + '，核算余额 ' + a.slotBalance.before + ' → ' + a.slotBalance.after :
+          a.payout === undefined ? '' : (a.status === 'accepted' || a.previewOdds !== undefined ? '，返还 ' : '，原余额推算返还 ') + a.payout) +
+        (a.review ? '，复核 ' + localTime(a.review.at) + '，证据 ' + a.review.ref : '') +
+        (a.issue ? ' 期号 ' + a.issue : '') + (a.ticket ? ' 尾号 ' + a.ticket : '')),
+      attempts.length ? '' : '本次没有加载或生成投注流水。查单返回的行数只反映查询范围。', '',
+      '## 证据', '', ...this.pictures.map(p => '- [' + p + '](./' + p + ')'), '',
+    ];
+    if (this.errors.length) writeFileSync(this.info.outputPath('fail.md'), this.errors.join('\n') + '\n');
+    const file = this.info.outputPath('执行记录.md');
+    writeFileSync(file, report.join('\n'));
+    await this.info.attach('执行记录', { path: file, contentType: 'text/markdown' });
+    console.log('执行记录 ' + file);
+  }
+}

@@ -1,0 +1,4 @@
+# 统一 LF：保证 scripts/*.sh 在 Windows 检出后可运行，且 sync --check 不因换行误报
+* text=auto eol=lf
+*.png binary
+*.jpg binary

@@ -1,0 +1,8 @@
+---
+description: 汇总单轮测试执行结果，产出测试报告与准出建议（对应 task-specs/06-test-report）。用于测试报告、准出报告、测试总结。单条缺陷详情不适用。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/test-reporting/SKILL.md -->
+
+完整读取 @skills/test-reporting/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

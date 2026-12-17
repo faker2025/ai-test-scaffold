@@ -1,0 +1,78 @@
+# 测试环境与账号配置示例。
+# 用法：复制为 test-env.toml（已被 .gitignore 忽略，禁止入库），放在运行 CLI 的目录（建议脚手架根目录），填入真实值。
+# 说明：docs/tool-integration.md §3「测试环境与账号」
+#
+# 命令 / 请求 JSON 中用 {{路径}} 引用当前环境的值，例如：
+#   api-cli 请求 JSON 中写 "{{api_base}}/login"、"{{accounts.user.password}}"
+#   android-cli input "密码输入框" "{{accounts.user.password}}"
+# Web / H5（Playwright MCP）：python scripts/test-env.py playwright-secrets 生成 secrets 后，
+#   AI 用 python scripts/test-env.py show 查看地址，密码框填写密钥名 TESTENV_ACCOUNTS_USER_PASSWORD
+#   api-cli call login.json --field "$.data.token"   （login.json 中写 "{{api_base}}/login"）
+#
+# 当前环境：环境变量 AI_TEST_ENV，未设置时取下面的 default。
+# 键名含 password / pwd / secret / token / api_key / cookie 的值为敏感值，CLI 输出与 api-cli 落盘结果中显示为 ***。
+#
+# 账号：[<环境>.accounts.<账号键>] 可以配置任意多个，账号键自取（如 admin、admin_ops、user_a、user_b）。
+#   username / password  必填
+#   totp_secret          必填，微软安全令牌（2FA）密钥，Base32，要加引号；new_user 是注册模板，不用填
+#   site                 可选，该账号登录哪个地址，填本环境中的地址键（如 admin_url、pc_url、h5_url）；
+#                        PC 与 H5 共用的会员账号写成列表：site = ["pc_url", "h5_url"]
+#   desc                 可选，账号的角色 / 权限说明，供 AI 选账号、判断权限用例的预期
+# 多账号同时在线：每个账号在 Playwright 的独立 isolatedContext 中登录，名称用账号键，互不串登录态。
+
+default = "staging"
+
+[staging]
+pc_url    = "https://staging.example.com"
+h5_url    = "https://m-staging.example.com"
+admin_url = "https://admin-staging.example.com"
+api_base  = "https://api-staging.example.com"
+# ledger_dir = "/绝对路径/qa-ledger"   # 可选，投注场景的固定流水目录，说明见 scenarios/README.md「固定流水目录」
+
+[staging.accounts.admin]         # 管理后台 · 超级管理员
+username = "demo_admin_01"
+password = "<在本机填写>"
+totp_secret = "<在本机填写，Base32>"
+site     = "admin_url"
+desc     = "超级管理员，全部菜单与操作权限"
+
+[staging.accounts.admin_ops]     # 管理后台 · 受限权限
+username = "demo_ops_01"
+password = "<在本机填写>"
+totp_secret = "<在本机填写，Base32>"
+site     = "admin_url"
+desc     = "运营，只读订单，无审核与删除权限"
+
+[staging.accounts.user]          # 前台 · 普通会员，PC 与 H5 共用（与 context.md 中的化名对应）
+username = "demo_user_01"
+password = "<在本机填写>"
+totp_secret = "<在本机填写，Base32>"
+site     = ["pc_url", "h5_url"]
+desc     = "普通会员"
+
+[staging.accounts.new_user]       # 注册类场景的账号模板：用户名运行时生成，这里只放新账号要设置的密码
+password     = "<在本机填写，8-16 位数字+字母>"
+pay_password = "<在本机填写，6 位数字>"
+desc         = "注册场景新账号模板，不用于登录已有账号"
+
+[staging.accounts.user_b]        # 前台 · 第二个用户，用于用户之间的交互
+username = "demo_user_02"
+password = "<在本机填写>"
+totp_secret = "<在本机填写，Base32>"
+site     = ["pc_url", "h5_url"]
+desc     = "普通会员，与 user 互动（关注 / 私信 / 转账等）"
+
+[test]
+pc_url   = "https://test.example.com"
+h5_url   = "https://m-test.example.com"
+api_base = "https://api-test.example.com"
+
+[test.accounts.user]
+username = "demo_user_01"
+password = "<在本机填写>"
+totp_secret = "<在本机填写，Base32>"
+
+# 生产环境如需登记地址，必须标记 production = true，CLI 会拒绝使用
+[prod]
+production = true
+pc_url = "https://www.example.com"

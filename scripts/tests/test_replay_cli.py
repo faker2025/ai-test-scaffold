@@ -1,0 +1,102 @@
+"""两个回归入口的离线检查。拦截子进程，不运行环境工具和浏览器。"""
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+from pathlib import Path
+import runpy
+import sys
+import unittest
+from unittest.mock import patch
+
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+RUN = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d-01")
+
+
+class ReplayCliTest(unittest.TestCase):
+    def invoke(self, scene, *args, env=None, reject=False):
+        script = str(SCRIPTS / f"{scene}-replay.py")
+        with (patch("os.environ", env or {}), patch.object(sys, "argv", [script, *args]),
+              patch("subprocess.run") as launch, redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            main = runpy.run_path(script)["main"]
+            if reject:
+                with self.assertRaises(SystemExit) as err:
+                    main()
+                self.assertEqual(err.exception.code, 2)
+                launch.assert_not_called()
+                return
+            launch.return_value.returncode = 7
+            self.assertEqual(main(), 7)
+            launch.assert_called_once()
+            return launch.call_args.args[0], launch.call_args.kwargs["env"]
+
+    def test_preview_uses_local_playwright_without_accounts(self):
+        for scene in ("sports", "venue"):
+            for args in ([], ["--preview"]):
+                with self.subTest(scene=scene, args=args):
+                    stale = {"TESTENV_NAME": "old", "testenv_accounts_cash_user_password": "fixture",
+                             "SCENARIO_VENUE_MODE": "new", "SCENARIO_VENUE_SANDBOX": "1",
+                             "SCENARIO_SPORTS_MODE": "resume", "SCENARIO_SPORTS_SANDBOX": "1"}
+                    cmd, child = self.invoke(scene, *args, env=stale)
+                    self.assertEqual(cmd[:3], ["node", "node_modules/@playwright/test/cli.js", "test"])
+                    self.assertNotIn("--headed", cmd)
+                    self.assertFalse(any(k.upper().startswith("TESTENV_") for k in child))
+                    prefix = f"SCENARIO_{scene.upper()}_"
+                    self.assertEqual(child[prefix + "MODE"], "preview")
+                    self.assertEqual(child[prefix + "SANDBOX"], "0")
+                    self.assertEqual([k for k in child if k.endswith("_SANDBOX")], [prefix + "SANDBOX"])
+
+    def test_preview_keeps_explicit_plan_parameters_even_in_dry_run(self):
+        env = {"SCENARIO_DRY_RUN": "1"}
+        _, venue = self.invoke("venue", "--only", "PP电子", "--count", "1", "--limit", "4", env=env)
+        self.assertEqual(venue["SCENARIO_VENUE_ONLY"], "PP电子")
+        self.assertEqual(venue["SCENARIO_VENUE_COUNT"], "1")
+        self.assertEqual(venue["SCENARIO_VENUE_LIMIT"], "4")
+        _, sports = self.invoke("sports", "--preview", "--amount", "5", env=env)
+        self.assertEqual(sports["SCENARIO_SPORTS_AMOUNT"], "5")
+
+    def test_online_modes_use_only_environment_tool_and_current_authorization(self):
+        for scene in ("sports", "venue"):
+            for mode in ("review", "check", "new", "resume" if scene == "sports" else "date"):
+                with self.subTest(scene=scene, mode=mode):
+                    submit = mode in ("new", "resume")
+                    args = [] if mode == "review" else ["2026-12-16" if mode == "date" else RUN]
+                    if submit:
+                        args.append("--sandbox")
+                    cmd, child = self.invoke(scene, "--" + mode, *args, env={"TESTENV_NAME": "stale"})
+                    self.assertEqual(cmd[:3], [sys.executable, "scripts/test-env.py", "run"])
+                    self.assertEqual(child["AI_TEST_ENV"], "uat")
+                    self.assertNotIn("TESTENV_NAME", child)
+                    prefix = f"SCENARIO_{scene.upper()}_"
+                    self.assertEqual(child[prefix + "MODE"], mode)
+                    self.assertEqual(child[prefix + "SANDBOX"], "1" if submit else "0")
+
+    def test_wallet_review_requires_its_own_reference(self):
+        check = ["--check", RUN]
+        wallet = ["--wallet-reviewed", "EB体育"]
+        ref = ["--evidence-ref", "QA-123"]
+        order = ["--resolve", "1", "--outcome", "not-booked"]
+        for args in (check + wallet, wallet + ref, check + ref, check + wallet + ref + order,
+                     check + wallet + ["--evidence-ref", "invalid"], check + wallet + ref + ["--ticket", "123456"]):
+            with self.subTest(args=args):
+                self.invoke("venue", *args, reject=True)
+        for operation in (order, wallet):
+            _, env = self.invoke("venue", *check, *operation, *ref)
+            self.assertEqual(env["SCENARIO_VENUE_REF"], "QA-123")
+            self.assertEqual(env["SCENARIO_VENUE_WALLET_REVIEWED"], "EB体育" if operation == wallet else "")
+            self.assertEqual(env["SCENARIO_VENUE_SANDBOX"], "0")
+
+    def test_online_guards_run_before_environment_filter(self):
+        for scene in ("sports", "venue"):
+            for guard in ("SCENARIO_DRY_RUN", "TESTENV_PRODUCTION", "SCENARIO_TRACE"):
+                with self.subTest(scene=scene, guard=guard):
+                    self.invoke(scene, "--review", env={guard: "true" if guard == "TESTENV_PRODUCTION" else "1"},
+                                reject=True)
+            self.invoke(scene, "--new", RUN, reject=True)
+            self.invoke(scene, "--preview", "--sandbox", reject=True)
+            self.invoke(scene, "--check", RUN, "--sandbox", reject=True)
+        self.invoke("sports", "--resume", RUN, reject=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

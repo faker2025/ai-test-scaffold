@@ -1,0 +1,8 @@
+---
+description: 从 PRD / 字段与规则 / 交互原型 / 设计稿 / 接口文档 / 代码 / 录制素材起草模块的 context.md 事实锚点；用 Playwright MCP 操作交互原型梳理页面与交互流转；每条带来源，缺口与冲突列入待澄清（对应 task-specs/00-context-preparation）。用于准备项目上下文、整理测试事实、生成 context.md。不用于直接生成用例。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/context-preparation/SKILL.md -->
+
+完整读取 @skills/context-preparation/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

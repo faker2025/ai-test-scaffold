@@ -1,0 +1,8 @@
+---
+description: 把 PRD / SRS / 需求文档拆解为可执行测试点清单（对应 task-specs/01-requirement-review）。用于需求评审、需求转测试点、拆测试点。尚无 PRD 时不适用。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/requirement-analysis/SKILL.md -->
+
+完整读取 @skills/requirement-analysis/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

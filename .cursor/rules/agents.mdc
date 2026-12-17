@@ -1,0 +1,9 @@
+---
+description: 本仓库全局家规（强制工作流 / GRR / 三层审核 / 防幻觉 / 安全边界）
+globs:
+alwaysApply: true
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改 -->
+
+在本仓库执行任何任务前，必须读取并遵守 @AGENTS.md 。
+主题规则按需加载：@rules/testing-standards.md @rules/anti-hallucination.md @rules/security-boundary.md

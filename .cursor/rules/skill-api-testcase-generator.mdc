@@ -1,0 +1,8 @@
+---
+description: 根据 OpenAPI / 接口文档为 RESTful API 生成接口测试用例（对应 task-specs/03-interface-test）。用于接口用例、API 测试用例设计。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/api-testcase-generator/SKILL.md -->
+
+完整读取 @skills/api-testcase-generator/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

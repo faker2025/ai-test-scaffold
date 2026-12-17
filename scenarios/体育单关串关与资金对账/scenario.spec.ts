@@ -1,0 +1,223 @@
+// npm run scenario:sports                 离线预演
+// npm run scenario:sports -- --review    UAT 草稿预检，零提交
+import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { env } from '../_lib/testenv';
+import { lockRun } from '../_lib/run-lock';
+import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
+import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
+import { Journal, ledgerRoot, localDay, localTime, requireSafe, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { planFrom, preflight } from './plan';
+import { kinds, providers, labelOf, type Slip } from './model';
+import { SportsLedger } from './ledger';
+import { enterSports, inspectEbDuringUpgrade, openProvider, prepare, clearDraft, submitOnce, closeReceipt } from './front';
+import { verifySports, sportsDays } from './admin';
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+test.describe.configure({ retries: 0 });
+
+function reason(err: unknown) {
+  if (err instanceof UnresolvedRound) return err.message;
+  const first = err instanceof Error ? err.message.split('\n')[0] : '';
+  return /^[\u4e00-\u9fa5A-Za-z0-9，。 /、，：\-须]{1,90}$/.test(first) && /[\u4e00-\u9fa5]/.test(first) &&
+    !/密钥|密码|令牌|验证码|\d{7,}/.test(first) ? first : '页面控件、网络或身份校验未完成，需核对本段证据';
+}
+
+test('体育单关串关与资金对账', async ({ playwright, headless }, info) => {
+  test.skip(info.project.name !== 'h5', '体育页仅使用 H5 入口');
+  const plan = planFrom(process.env);
+  const resume = plan.mode === 'resume';
+  // 续跑需先核对原单，再核对本次新单，各自最多等待 30 分钟。
+  test.setTimeout((resume ? 78 : 48) * 60_000);
+  const create = plan.mode === 'new' || resume;
+  const review = plan.mode === 'review';
+  const records: string[] = [], images: string[] = [], blocked: string[] = [];
+  let ledger: SportsLedger | undefined, release: (() => void) | undefined;
+  let h5: Page | undefined, admin: Page | undefined;
+  let pc: Browser | undefined, mobile: Browser | undefined;
+  let stage = 'S1', member = '';
+  const log = (status: string, text: string) => {
+    const line = [localTime(), stage, status, text].join(' | ');
+    records.push('| ' + line + ' |');
+    if (status === 'BLOCKED') blocked.push(line);
+    console.log(line);
+  };
+  async function shot(page: Page, label: string, masks: Locator[] = []) {
+    if (await page.locator('input[type=password]:visible,input#code:visible').count()) return;
+    const mask = [...masks];
+    for (const f of page.frames()) {
+      for (const who of [member, env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]) mask.push(f.getByText(who));
+      // 不要把键盘上连排的 1～9 当成账号。后台输出保留场馆和投注时间，仅隐藏会员等敏感列。
+      mask.push(f.getByText(/(?:\d{1,3}\.){3}\d{1,3}/), f.locator('input:not(#minCreateTime):not(#maxCreateTime), img[alt="验证码"]'));
+      if (page === admin) mask.push(f.locator('header,.dl-header,.ant-layout-header'), f.getByText(/\d{8,}/));
+      else mask.push(f.locator('body :not(:has(*))').filter({ hasText: /\d{8,}/ }));
+      if (label.startsWith('fail') && page === admin) mask.push(f.locator('.ant-table,.ant-dropdown'));
+    }
+    const name = label + '-' + (images.length + 1) + '.png';
+    const clip = page === admin ? { x: 0, y: 95, width: 1560, height: 1505 } : undefined;
+    await page.screenshot({ path: info.outputPath(name), mask, maskColor: '#425260', clip, scale: 'css', timeout: 9000 });
+    images.push(name);
+  }
+  const fail = async (e: unknown, page?: Page) => {
+    log('BLOCKED', reason(e));
+    if (page && !page.isClosed()) await shot(page, 'fail-' + stage.slice(1, 2)).catch(() => {});
+  };
+  try {
+    await test.step('S1 核实环境、轮次及登录', async () => {
+      const summary = plan.mode === 'check' ? '只读原轮次 ' + plan.run :
+        'OP、EB 各一张单关和一张 2 串 1，每张 ' + plan.amount + '，计划总本金 ' + plan.amount * 4;
+      log('计划', plan.mode + ' ' + summary);
+      if (plan.mode === 'preview') return;
+      preflight();
+      requireSafe(!info.retry && !info.repeatEachIndex && info.config.workers === 1 && info.project.repeatEach === 1,
+        '禁止并发、重复和自动重试');
+      const ledgers = ledgerRoot(process.env), root = join(ledgers, 'sports-runs');
+      member = env('TESTENV_ACCOUNTS_CASH_USER_USERNAME');
+      release = await lockRun([member, env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]);
+      if (create) {
+        Journal.assertHistoryClear(join(ledgers, 'venue-runs'), member);
+        if (!resume) ledger = SportsLedger.create(root, plan.run, member);
+      } else if (plan.mode === 'check') {
+        ledger = SportsLedger.read(root, plan.run, member, plan.reviewed ? 'reviewed' : 'check');
+      }
+      log('PASS', 'CP1-1 UAT 配置与模式校验通过');
+      pc = await playwright.chromium.launch({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
+      admin = await pc.newPage({ viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
+      await loginAdmin(admin, { account: 'admin', storageStatePath: false });
+      expect(await isAdminLoggedIn(admin)).toBe(true);
+      if (resume) {
+        ledger = await SportsLedger.resume(root, plan.run, member, plan.amount, orders =>
+          verifySports(admin!, member, orders, (label, masks) => shot(admin!, 'cp-1-' + label, masks),
+            text => log('复核', text)));
+        log('PASS', '原单均已核实，仅执行剩余 ' + (4 - ledger.orders.length) + ' 张');
+      }
+      if (review || create) {
+        mobile = await playwright.chromium.launch({ channel: info.project.use.channel ?? 'chrome', headless });
+        h5 = await mobile.newPage({ viewport: { width: 393, height: 730 }, isMobile: true, hasTouch: true,
+          deviceScaleFactor: 1, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
+        await loginMember(h5);
+      }
+      expect(h5?.context()).not.toBe(admin.context());
+      log('PASS', 'CP1-2 ' + (h5 ? '前后台隔离，会员已核实' : '仅登录只读后台'));
+    });
+    if (plan.mode === 'preview') {
+      for (stage of ['S1', 'S2', 'S3', 'S4', 'S5']) log('SKIP', '离线检查计划，不访问站点');
+      return;
+    }
+    if (h5) {
+      const front = h5;
+      stage = 'S2';
+      try {
+        await test.step('S2 从底部体育进入', async () => enterSports(front));
+        let last = ledger?.changes.at(-1)?.after;
+        for (const provider of providers) for (const kind of kinds) {
+          const name = labelOf(provider, kind);
+          if (resume && ledger?.orders.some(o => o.provider === provider && o.kind === kind)) {
+            log('跳过', name + ' 原单已扣款且已核实，不再提交');
+            continue;
+          }
+          const id = provider.toLowerCase() + '-' + kind;
+          stage = 'S2 ' + name;
+          const before = await test.step(stage, async () => {
+            const balance = await openProvider(front, provider, plan.amount);
+            requireSafe(last === undefined || last <= balance, '体育余额比上一张扣款后减少，来源不明');
+            if (last !== undefined && balance > last) log('观察', '两张之间余额增加 ' + (balance - last).toFixed(2) + '，可能是旧单派彩，来源未核');
+            await shot(front, 'cp-2-' + id);
+            log('PASS', 'CP2-1 早盘就绪，CP2-2 余额 ' + balance);
+            return balance;
+          });
+          stage = 'S3 ' + name;
+          const slip: Slip = await test.step(stage, async () => {
+            const current = await prepare(front, provider, kind, plan.amount, before);
+            await shot(front, 'cp-3-' + id);
+            log('PASS', 'CP3-1 独立赛事 ' + current.legs.length + ' 场，CP3-2 整张本金 ' + current.amount);
+            return current;
+          });
+          stage = 'S4 ' + name;
+          last = await test.step(stage, async () => {
+            if (review) {
+              await clearDraft(front, slip, before);
+              log('PASS', 'CP4-1 本次草稿已清除，余额未变');
+              log('SKIP', 'CP4-2 未提交，未发生扣款测试');
+              return before;
+            }
+            requireSafe(create && ledger && await isAdminLoggedIn(admin!), '提交前授权或后台状态无效');
+            const after = await submitOnce(front, slip, before, ledger, plan.run);
+            log('PASS', 'CP4-1 本张一次点击，CP4-2 体育余额 ' + before + ' → ' + after + '，待后台核单');
+            return after;
+          });
+          if (review) await shot(front, 'cp-4-' + id);
+          else log('观察', await closeReceipt(front, slip, () => shot(front, 'cp-4-' + id)));
+        }
+      } catch (e) {
+        await fail(e, front);
+        if (review && stage === 'S2') {
+          try {
+            const observation = await inspectEbDuringUpgrade(front);
+            if (observation) {
+              await shot(front, 'cp-2-eb-upgrade');
+              log('观察', observation);
+            }
+          } catch {
+            log('观察', '未能独立确认 EB 页签，不推断其状态');
+          }
+        }
+        log('SKIP', '停止后续前台动作，仍可只读查单');
+      }
+    } else log('SKIP', '仅后台复查，跳过 S2 至 S4');
+
+    stage = 'S5';
+    await test.step('S5 后台按场馆、投注时间和会员复查', async () => {
+      const orders = ledger?.orders ?? [];
+      const evidence = (label: string, masks: Locator[]) => shot(admin!, 'cp-5-' + label, masks);
+      requireSafe(review || orders.length, '原轮次无注单，未执行查单或人工结案');
+      if (review || plan.reviewed) {
+        for (const provider of providers) {
+          const group = orders.filter(o => o.provider === provider);
+          if (!review && !group.length) continue;
+          const days = group.length ? sportsDays(group, Date.now()) : [localDay()];
+          const rows = await queryOrders(admin!, provider === 'OP' ? 'OP体育' : 'EB体育', member, days, [],
+            masks => evidence(provider.toLowerCase(), masks));
+          log('PASS', 'CP5-1 ' + provider + ' ' + days.join('、') + ' ' + rows.summary);
+        }
+        if (plan.reviewed && ledger) {
+          ledger.closeReviewed(plan.reviewed);
+          log('人工复核', '已按人工复核登记 ' + plan.reviewed + '，保留原始状态');
+        }
+        log('SKIP', 'CP5-2 本次未自动逐笔核销');
+        return;
+      }
+      await verifySports(admin!, member, orders, evidence, text => log('观察', text));
+      if (ledger?.complete && !ledger.reviewed) {
+        ledger.markVerified();
+        log('PASS', 'CP5-1 查询条件及归属已核对，CP5-2 四张注单与四笔扣款均匹配');
+      } else log('BLOCKED', '原流水不完整或已人工结案，仅列出订单匹配结果，不补投');
+    });
+  } catch (e) {
+    await fail(e, stage === 'S5' ? admin : undefined);
+  } finally {
+    await h5?.close().catch(() => {});
+    await mobile?.close().catch(() => {});
+    await pc?.close().catch(() => {});
+    release?.();
+    const header = '# 体育单关串关与资金对账\n\n' + (blocked.length ? '存在阻塞，禁止补投' :
+      review ? '仅预检，未提交' : plan.mode === 'preview' ? '离线预演，未访问环境' : '原流水 ' + plan.run);
+    const changes = ledger?.changes ?? [];
+    const report = [header, '', '| 时间 | 阶段 | 状态 | 记录 |', '|---|---|---|---|', ...records,
+      '', '## 原轮次逐张账变', '',
+      ...(changes.length ? ['| 时间 | 注单 | 本金 | 两张之间的余额变动 | 扣款前 | 扣款后 | 实扣 | 对阵和选项 |', '|---|---|---:|---|---:|---:|---:|---|',
+        ...changes.map(({ order: o, before, after, adjustment }, index) => '| ' + [localTime(o.at), labelOf(o.provider,o.kind),
+          o.amount, !index ? '—' : adjustment > 0 ? '余额增加 ' + adjustment.toFixed(2) + '，来源未核' :
+            adjustment < 0 ? '余额减少 ' + (-adjustment).toFixed(2) + '，需人工复核' : '未变',
+          before, after ?? '待核', after === undefined ? '待核' : (before - after).toFixed(2),
+          o.legs.map(l => l.home + ' VS ' + l.away + ' ' + l.pick + ' @' + l.odds).join('、').replace(/[|<>]/g, ' ')].join(' | ') + ' |')]
+        : ['本次未产生或加载注单。']),
+      ledger?.pending ? '最近一张仍待核，禁止重投。' : '', '', '## 证据', '', ...images.map(n => '- [' + n + '](./' + n + ')')];
+    writeFileSync(info.outputPath('执行记录.md'), report.join('\n') + '\n');
+    if (blocked.length) writeFileSync(info.outputPath('fail.md'), blocked.join('\n'));
+    console.log('体育场景记录', info.outputPath('执行记录.md'));
+  }
+  if (blocked.length) throw Error(blocked.join('\n'));
+});

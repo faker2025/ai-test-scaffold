@@ -1,0 +1,619 @@
+// 场景回归脚本：注册到完善个人资料（由 scenarios/注册到完善个人资料/scenario.md 生成，修改场景后同步更新本文件）
+//
+// 运行（每次会在测试环境注册一个新账号并绑定测试数据，只在测试环境运行）：
+//   python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+// 后台验证码默认用 loginAdmin 的 OCR；要自己输入时加 ADMIN_MANUAL_CAPTCHA=1 并带 --headed。
+//
+// 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码只放在局部变量里，不打印、不写文件、不截图。
+// 后台只查询，不点「编辑」「删除」「冻结」。
+import * as fs from 'node:fs';
+import { test, expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { checkpointShot, env, fakePhone, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
+import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
+import { lockRun } from '../_lib/run-lock';
+import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
+
+const REAL_NAME = 'autotest';
+const BANK_BRANCH = '朝阳支行';
+
+const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
+const toTime = (s: string) => new Date(s.replace(' ', 'T') + '+08:00').getTime();
+
+// ---------- 参数 ----------
+function makeParams() {
+  const suffix = uniqueSuffix(); // 小写字母 + 数字，10 位
+  // UAT 的用户名必须以 uat 开头（测试人员 2026-12-12 说明）
+  const username = `${process.env.TESTENV_NAME === 'uat' ? 'uat' : 'auto'}${suffix}`.slice(0, 16);
+  const email = `${username}@example.com`;
+  const digits = String(Date.now()).slice(-11);
+  return {
+    username,
+    email,
+    alipayAccount: email,
+    bankCardNo: `6222${digits}`, // 15 位，每次不同（同一卡号不可重复绑定）
+    vcAddress: `trn${suffix}`,
+    dcAddress: `rhf${suffix}`,
+    phone: fakePhone(),
+  };
+}
+
+// ---------- 页面公共 ----------
+/** 记录页面上新出现的短文字（toast 几秒就消失，事后查这个列表） */
+async function installToastRecorder(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __toasts: string[] };
+    w.__toasts = [];
+    const start = () =>
+      new MutationObserver((ms) =>
+        ms.forEach((m) =>
+          m.addedNodes.forEach((n) => {
+            const t = ((n as HTMLElement).innerText ?? n.textContent ?? '').trim();
+            if (t && t.length < 80) w.__toasts.push(t);
+          }),
+        ),
+      ).observe(document.documentElement, { childList: true, subtree: true });
+    if (document.documentElement) start();
+    else document.addEventListener('DOMContentLoaded', start);
+  });
+}
+
+async function clearToasts(page: Page): Promise<void> {
+  await page.evaluate(() => ((window as unknown as { __toasts: string[] }).__toasts = [])).catch(() => {});
+}
+
+/** 瞬时提示：出现返回 true；没捕获到返回 false（按场景规则记「不稳定」，不判失败） */
+async function sawToast(page: Page, text: string, timeoutMs = 8_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const hit = await page
+      .evaluate((t) => ((window as unknown as { __toasts?: string[] }).__toasts ?? []).some((x) => x.includes(t)), text)
+      .catch(() => false);
+    if (hit || (await page.getByText(text, { exact: true }).first().isVisible().catch(() => false))) return true;
+    await page.waitForTimeout(200);
+  }
+  return false;
+}
+
+const visibleLast = (page: Page, role: 'button' | 'textbox', name: string) =>
+  page.getByRole(role, { name, exact: true }).filter({ visible: true }).last();
+
+/**
+ * 点提交并等请求结束：表单元素 gone 消失返回 true；按钮恢复可点（被拒绝）返回 false；按钮转圈期间最多等 60 秒
+ * （2026-12-12 实跑：接口 20 秒以上才返回，固定等几秒会在提交中途往下走）。
+ */
+async function submitAndWait(page: Page, button: string, gone: Locator): Promise<boolean> {
+  const btn = visibleLast(page, 'button', button);
+  const hidden = (timeout: number) => gone.waitFor({ state: 'hidden', timeout }).then(() => true).catch(() => false);
+  await btn.click();
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (await hidden(1_000)) return true;
+    const idle = await btn.click({ trial: true, timeout: 500 }).then(() => true).catch(() => false);
+    if (idle) return hidden(3_000); // 请求刚结束、页面还没切走时按钮也可点，再等 3 秒
+  }
+  throw new Error(`点「${button}」后 60 秒接口仍未返回（按钮一直在加载）`);
+}
+
+/** 选择器取默认项：点占位文字，再点弹出的「完成」 */
+async function pickDefault(page: Page, placeholder: string): Promise<void> {
+  // 表单底部也有「完成」提交按钮（未填完时禁用）。先给已有的「完成」打标记，打开选择器后只点新出现的那个
+  // （2026-12-11 实跑：点成了禁用的提交按钮，三个下拉都没选上）
+  // 选项列表异步加载：列表还没回来就点「完成」，选择器会关掉但什么也没选（2026-12-11 发版后实跑）。
+  // 选不上就重开，等待时间逐次加长，最多 3 次
+  const done = page.getByText('完成', { exact: true });
+  const holder = page.getByText(placeholder, { exact: true });
+  for (let attempt = 1; ; attempt++) {
+    // 占位文字不在 = 已有选中值（页面默认选好，或上次选上了但更新慢），不再去点它（2026-12-12 实跑：S6 因此超时）
+    if (!(await holder.first().waitFor({ timeout: attempt === 1 ? 10_000 : 1_000 }).then(() => true).catch(() => false))) return;
+    // 只在首次打开前标记：选择器关闭后 DOM 可能保留，重开时再标记会把它自己的「完成」也当成旧的（2026-12-12 实跑：S5）
+    if (attempt === 1) await done.evaluateAll((els) => els.forEach((e) => e.setAttribute('data-pw-old-done', '1')));
+    await holder.first().click();
+    const fresh = done.and(page.locator(':not([data-pw-old-done])')).filter({ visible: true }).first();
+    await fresh.waitFor({ timeout: 10_000 });
+    await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(400 + attempt * 600); // 选项加载 + 滚动动画
+    await fresh.click();
+    if (await holder.first().waitFor({ state: 'hidden', timeout: 3_000 }).then(() => true).catch(() => false)) return;
+    if (attempt >= 3) throw new Error(`选择器「${placeholder}」试了 3 次都没选上`);
+    await fresh.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
+  }
+}
+
+/** 从安全中心进入账户管理的某个标签页（「虚拟币(0/5)」这类入口），每段独立进入，不依赖上一段停在哪 */
+async function gotoAccountTab(page: Page, name: '银行卡' | '虚拟币' | '数字货币' | '支付宝'): Promise<void> {
+  await gotoSecurityCenter(page);
+  await page.getByText(new RegExp(`^${name}\\(\\d/5\\)$`)).first().click();
+  const tab = page.getByRole('tab', { name, exact: true });
+  await tab.waitFor({ timeout: 15_000 });
+  await tab.click();
+}
+
+/**
+ * 填密码类字段后让输入框失焦：本机安全软件（卡巴斯基）会在获得焦点的密码框旁注入「密码强度」浮层，
+ * 盖住下方按钮（2026-12-11 实跑挡住了「注册」）。失焦后浮层收起。
+ */
+async function fillSecret(locator: import('@playwright/test').Locator, value: string): Promise<void> {
+  await locator.fill(value);
+  await locator.evaluate((el) => (el as HTMLElement).blur()).catch(() => {});
+  await locator.page().waitForTimeout(200);
+}
+
+/**
+ * 读 2FA 绑定页的 26 位密钥：页面文字、输入框值、复制按钮 / 二维码链接属性里找，允许空格或短横线分组，最多等 10 秒。
+ * 读不到时只返回各候选串的长度信息（不含内容），用于诊断。
+ */
+async function readTotpSecret(page: Page): Promise<{ secret: string | null; diag: string }> {
+  const collect = () =>
+    page.evaluate(() => {
+      const out: string[] = [document.body.innerText];
+      document.querySelectorAll('input, textarea').forEach((e) => out.push((e as HTMLInputElement).value ?? ''));
+      document.querySelectorAll('*').forEach((e) => {
+        for (const a of Array.from(e.attributes)) if (/otpauth|clipboard|secret|copy/i.test(`${a.name} ${a.value}`)) out.push(a.value);
+      });
+      return out;
+    });
+  const pick = (s: string): string | null => {
+    const o = s.match(/otpauth:\/\/[^\s"'<>]+/i);
+    if (o) {
+      const sec = new URL(o[0]).searchParams.get('secret');
+      if (sec) return sec.replace(/[\s-]/g, '').toUpperCase();
+    }
+    const m = s.match(/(?<![A-Z2-7])(?:[A-Z2-7][ -]?){25}[A-Z2-7](?![A-Z2-7])/);
+    return m ? m[0].replace(/[ -]/g, '') : null;
+  };
+  let sources: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    sources = await collect().catch(() => []);
+    for (const s of sources) {
+      const sec = pick(s);
+      if (sec && sec.length === 26) return { secret: sec, diag: '' };
+    }
+    await page.waitForTimeout(500);
+  }
+  const runs = sources.flatMap((s) => (s.match(/[A-Za-z2-7][A-Za-z2-7 -]{14,}[A-Za-z2-7]/g) ?? []).map((r) => `${r.length}${/[ -]/.test(r) ? '含分隔' : ''}${/[a-z]/.test(r) ? '含小写' : ''}`));
+  return { secret: null, diag: `候选串长度：${runs.slice(0, 10).join('、') || '无'}；输入框 ${sources.length - 1} 个/属性` };
+}
+
+/** 安全中心的安全工具行：文字是「支付密码尚未绑定」这类连写 */
+const tool = (page: Page, name: string, state: '尚未绑定' | '已完成') => page.getByText(`${name}${state}`).first();
+
+async function gotoSecurityCenter(page: Page): Promise<void> {
+  await page.goto(base() + 'zh/mine/mine_h5');
+  await dismissPopups(page);
+  await page.getByRole('button', { name: '安全中心', exact: true }).click();
+  await page.getByText('安全工具').first().waitFor({ timeout: 20_000 }).catch(() => {});
+  // 「开启微软令牌」进安全中心后延迟弹出（2026-12-11 实跑：弹在已打开的支付密码页上，和提交撞车导致没设上）。
+  // 未绑定 2FA 时先等它出现并关掉，再进行下一步
+  const sheet = page.getByText('开启微软令牌', { exact: true });
+  if (await page.getByText('微软安全令牌尚未绑定').first().isVisible().catch(() => false)) {
+    if (await sheet.waitFor({ timeout: 6_000 }).then(() => true).catch(() => false)) {
+      await page.getByText('下次再说', { exact: true }).click().catch(() => {});
+      await sheet.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+    }
+  }
+  await dismissPopups(page);
+}
+
+/** 最近出现的短提示文字（诊断用，不含输入值） */
+async function recentToasts(page: Page): Promise<string> {
+  const list = await page.evaluate(() => (window as unknown as { __toasts?: string[] }).__toasts ?? []).catch(() => [] as string[]);
+  return [...new Set(list.filter((t) => t.length <= 40 && !/[A-Za-z0-9]{16,}/.test(t)))].slice(-8).join(' / ').replace(/\s+/g, ' ');
+}
+
+/**
+ * 2FA 动态码：剩余有效期不足 12 秒先等下一个码；同一个 30 秒周期的码不重复使用
+ * （2026-12-11 实跑：S7、S8 连续验证用了同一周期的码，S8 被拒停在验证页）。
+ */
+let lastTotpWindow = -1;
+async function freshTotp(secret: string): Promise<string> {
+  const windowOf = () => Math.floor(Date.now() / 1000 / 30);
+  const left = () => 30 - (Math.floor(Date.now() / 1000) % 30);
+  if (windowOf() === lastTotpWindow || left() < 12) await new Promise((r) => setTimeout(r, left() * 1000 + 500));
+  if (left() < 12) await new Promise((r) => setTimeout(r, left() * 1000 + 500));
+  lastTotpWindow = windowOf();
+  return totpFromSecret(secret);
+}
+
+/** 安全验证 V1～V5：支付密码 → 下一步 → 微软安全令牌 → 动态码 → 提交 */
+async function securityVerify(page: Page, totpSecret: string): Promise<void> {
+  await fillSecret(visibleLast(page, 'textbox', '请输入支付密码'), env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD'));
+  await visibleLast(page, 'button', '下一步').click();
+  await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
+  const verifyPage = page.getByText('微软安全令牌验证', { exact: true });
+  for (let attempt = 1; ; attempt++) {
+    await visibleLast(page, 'textbox', '请输入验证码').fill(await freshTotp(totpSecret));
+    // 提交后应离开「微软安全令牌验证」页；还停着说明码被拒，等新码重试一次
+    if (await submitAndWait(page, '提交', verifyPage)) return;
+    if (attempt >= 2) {
+      const tip = (await page.evaluate(() => ((window as unknown as { __toasts?: string[] }).__toasts ?? []).slice(-3).join(' / ')).catch(() => '')) || '无';
+      throw new Error(`安全验证：动态码提交 2 次仍停在验证页（最近提示：${tip}）`);
+    }
+  }
+}
+
+// ---------- 后台查验证码（只读） ----------
+async function newAdminPage(browser: Browser): Promise<Page> {
+  const storageState = fs.existsSync(DEFAULT_ADMIN_STORAGE) ? DEFAULT_ADMIN_STORAGE : undefined;
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState });
+  return ctx.newPage();
+}
+
+/** 依次点左侧菜单，等到出现含指定筛选框的 iframe；点了没反应就重点（后台 openTab 刚登录时会忽略点击） */
+async function openAdminList(page: Page, menu: string[], inputName: string): Promise<Frame> {
+  await page.waitForLoadState('load').catch(() => {});
+  const find = async () => {
+    for (const f of page.frames()) {
+      if ((await f.locator(`input[name="${inputName}"]`).count().catch(() => 0)) > 0) return f;
+    }
+    return null;
+  };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const before = page.frames().length;
+    for (const item of menu) {
+      await page.getByText(item, { exact: true }).filter({ visible: true }).first().click().catch(() => {});
+      await page.waitForTimeout(600);
+    }
+    // 标签页已打开（多出 iframe）就只等内容，最多 45 秒，不重点菜单；5 秒内没打开才重点
+    // （2026-12-12 实跑：「短信记录」已打开但一直空白，每次只等 5 秒）
+    const start = Date.now();
+    while (Date.now() - start < (page.frames().length > before ? 45_000 : 5_000)) {
+      const f = await find();
+      if (f) return f;
+      await page.waitForTimeout(500);
+    }
+    if (page.frames().length > before) break;
+  }
+  // 只报路径和是否空白，不带页面文字（后台列表含会员信息）
+  const diag: string[] = [];
+  for (const f of page.frames()) {
+    const text = (await f.locator('body').innerText({ timeout: 1_000 }).catch(() => '')).trim();
+    diag.push(`${f.url().replace(/^https?:\/\/[^/]+/, '').split('?')[0]}（${text ? '有内容' : '空白'}）`);
+  }
+  throw new Error(`后台点「${menu.join(' → ')}」后没找到筛选框 ${inputName}。各 frame：${diag.join('、')}`);
+}
+
+/** 表头：包含 marker 的那一行各格文字 */
+async function headersOf(frame: Frame, marker: string): Promise<string[]> {
+  const row = frame.locator('tr').filter({ has: frame.getByText(marker, { exact: true }) }).first();
+  return (await row.locator('th, td').allInnerTexts()).map((s) => s.replace(/\s+/g, ''));
+}
+
+/**
+ * 查最新验证码：邮件按「接收邮箱」、短信按「接收手机号」筛选，取「时间」不早于点击时间（留 60 秒时钟误差）的第 1 行。
+ * 60 秒内查不到返回 null（段记 BLOCKED，不判失败）。验证码只返回给调用方，不打印。
+ */
+async function adminCode(admin: Page, kind: 'email' | 'sms', key: string, since: number): Promise<string | null> {
+  const cfg =
+    kind === 'email'
+      ? { menu: ['邮件管理', '邮件信息'], input: 'search_EQ_email', marker: '内容' }
+      : { menu: ['手机短信管理', '短信记录'], input: 'search_EQ_mobile', marker: '验证码' };
+  const frame = await openAdminList(admin, cfg.menu, cfg.input);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    await frame.locator(`input[name="${cfg.input}"]`).fill(key);
+    await frame.getByRole('button', { name: '查询', exact: true }).click();
+    await admin.waitForTimeout(2_000);
+    const headers = await headersOf(frame, cfg.marker).catch(() => [] as string[]);
+    const iTime = headers.indexOf('时间');
+    const iVal = headers.indexOf(cfg.marker);
+    const rows = frame.locator('tr').filter({ has: frame.locator('td') });
+    const n = await rows.count();
+    for (let r = 0; r < n; r++) {
+      const cells = (await rows.nth(r).locator('td').allInnerTexts()).map((s) => s.trim());
+      if (cells.length !== headers.length) continue;
+      const time = (iTime >= 0 ? cells[iTime] : cells.join(' ')).match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)?.[0];
+      if (!time || toTime(time) < since - 60_000) continue;
+      if (kind === 'sms' && !cells.join(' ').includes(key)) continue;
+      const raw = iVal >= 0 ? cells[iVal] : cells.join(' ');
+      const code = kind === 'email' ? raw.match(/验证码是[:：]\s*(\d{4,6})/)?.[1] : raw.match(/^\d{4,6}$/)?.[0];
+      if (code) return code;
+    }
+    await admin.waitForTimeout(3_000);
+  }
+  return null;
+}
+
+/** 失败信息：首行 + Playwright 正在等的元素（否则只剩「Timeout exceeded」，看不出卡在哪一步） */
+function errorLine(e: unknown): string {
+  const msg = (e as Error).message;
+  const waiting = msg.match(/waiting for .+/)?.[0];
+  return msg.split('\n')[0] + (waiting ? `（${waiting}）` : '');
+}
+
+// ---------- 段落调度 ----------
+type SegResult = 'PASS' | 'FAIL' | 'BLOCKED';
+
+// ---------- 场景 ----------
+// 后台同账号重复登录会互相挤掉，先登记占用再打开页面
+let release: (() => void) | undefined;
+test.beforeEach(async () => { release = await lockRun([env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]); });
+test.afterEach(() => release?.());
+
+test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo) => {
+  test.setTimeout(20 * 60 * 1000);
+  const p = makeParams();
+  const password = env('TESTENV_ACCOUNTS_NEW_USER_PASSWORD');
+  const payPassword = env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
+  // 预检：支付密码规则（6 位数字、不能 6 位全相同）。不符合时不注册账号，直接报配置问题（2026-12-11 实跑因此失败 3 次）
+  if (!/^\d{6}$/.test(payPassword) || new Set(payPassword).size === 1) {
+    throw new Error('配置问题：test-env.toml 的 accounts.new_user.pay_password 必须是 6 位数字且不能 6 位全相同（页面提示「支付密码不能由六个相同数字组成」）；改好后运行 python scripts/test-env.py mcp-refresh');
+  }
+  let totpSecret = ''; // 敏感：只在内存
+  let admin: Page | null = null;
+  const results: Record<string, SegResult> = {};
+  const unstable: string[] = [];
+  const failures: string[] = [];
+  const noFailShot = new Set<string>();
+
+  testInfo.annotations.push(
+    { type: 'username', description: p.username },
+    { type: 'bankCardNo', description: `6222…${p.bankCardNo.slice(-2)}` },
+    { type: 'phone', description: `1380000****（后 4 位 ${p.phone.slice(-4)}）` },
+  );
+
+  const toast = async (cp: string, text: string) => {
+    if (!(await sawToast(page, text))) unstable.push(`${cp}「${text}」未捕获`);
+  };
+
+  /** 跑一段：依赖段没通过就 BLOCKED；失败记录后继续下一段 */
+  const seg = async (id: string, title: string, deps: string[], fn: () => Promise<void>) => {
+    const blockedBy = deps.filter((d) => results[d] !== 'PASS');
+    if (blockedBy.length) {
+      results[id] = 'BLOCKED';
+      testInfo.annotations.push({ type: `${id} BLOCKED`, description: `依赖 ${blockedBy.join('、')} 未通过` });
+      return;
+    }
+    await test.step(`${id} ${title}`, async () => {
+      try {
+        try {
+          await fn();
+        } catch (first) {
+          // 弹窗兜底第 2 层：有未登记的遮挡弹窗就关掉，整段重试一次（每段从入口重新进入，被挡住的那步没生效）
+          if (!(await recoverFromPopup(page))) throw first;
+          testInfo.annotations.push({ type: `${id} 弹窗重试`, description: `首次失败：${errorLine(first)}` });
+          await fn();
+        }
+        results[id] = results[id] ?? 'PASS';
+      } catch (e) {
+        results[id] = 'FAIL';
+        // 第 3 层：说明挡路的弹窗
+        // S4 的页面文字里有 2FA 密钥，不取提示
+        const tips = id === 'S4' ? '' : await recentToasts(page);
+        const blocker = noFailShot.has(id) ? '' : await describeBlocker(page, e);
+        failures.push(`${id}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}${tips ? `｜页面提示：${tips}` : ''}`);
+        if (!noFailShot.has(id)) await checkpointShot(page, testInfo, `FAIL ${id}`).catch(() => {});
+      }
+    });
+  };
+
+  await installToastRecorder(page);
+  // 弹窗兜底第 1 层：已登记弹窗（开启微软令牌、新手指引…）在每次操作前自动关闭，登记表见 _lib/popups.ts
+  await installPopupGuard(page);
+
+  await seg('S1', '注册新账号', [], async () => {
+    await openHomeAuth(page, base() + 'zh/', '注册');
+    await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(p.username);
+    await fillSecret(page.getByRole('textbox', { name: '请输入密码 8-16位数字+字母', exact: true }), password);
+    await fillSecret(page.getByRole('textbox', { name: '请再次输入密码', exact: true }), password);
+    await clearToasts(page);
+    await page.getByRole('button', { name: '注册', exact: true }).nth(1).click();
+    await toast('CP1-1', '注册成功');
+    await expect(page.getByRole('textbox', { name: '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
+    await dismissPopups(page);
+    await page.getByRole('button', { name: '我的', exact: true }).click();
+    // CP1-2
+    await expect(page.getByText(p.username, { exact: true }).first(), 'CP1-2 用户名').toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('body'), 'CP1-2 入会天数').toContainText(/加入OP7\s*已\s*0\s*天/);
+    await checkpointShot(page, testInfo, 'CP1-2 我的页');
+  });
+
+  await seg('S2', '完善真实姓名', ['S1'], async () => {
+    await dismissPopups(page);
+    await page.getByRole('button', { name: '查看个人资料', exact: true }).click();
+    await page.getByText('完善信息，获取生日福利').first().click();
+    await page.getByRole('textbox', { name: '请输入您的真实姓名', exact: true }).fill(REAL_NAME);
+    await visibleLast(page, 'button', '提交').click();
+    // CP2-1：姓名一行显示首字母 + **（实跑 a**）
+    await expect(page.locator('body'), 'CP2-1 姓名脱敏').toContainText(new RegExp(`姓名\\s*${REAL_NAME[0]}\\*\\*`), { timeout: 15_000 });
+    await checkpointShot(page, testInfo, 'CP2-1 个人资料');
+  });
+
+  await seg('S3', '设置支付密码', ['S1'], async () => {
+    await gotoSecurityCenter(page);
+    await tool(page, '支付密码', '尚未绑定').click();
+    await fillSecret(page.getByRole('textbox', { name: '请输入登录密码', exact: true }), password);
+    await visibleLast(page, 'button', '下一步').click();
+    await fillSecret(page.getByRole('textbox', { name: '请输入支付密码', exact: true }), payPassword);
+    await fillSecret(page.getByRole('textbox', { name: '重复输入支付密码', exact: true }), payPassword);
+    await clearToasts(page);
+    await submitAndWait(page, '确定', page.getByRole('textbox', { name: '重复输入支付密码', exact: true }).last());
+    await toast('CP3-1', '设置成功');
+    testInfo.annotations.push({ type: 'S3 提交后页面提示', description: (await recentToasts(page)) || '（无）' });
+    await checkpointShot(page, testInfo, 'S3 提交后');
+    await gotoSecurityCenter(page);
+    // CP3-2
+    await expect(tool(page, '支付密码', '已完成'), 'CP3-2 支付密码').toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('body'), 'CP3-2 待优化计数').toContainText('您有 3 项待优化');
+    await checkpointShot(page, testInfo, 'CP3-2 安全中心');
+  });
+
+  await seg('S4', '绑定微软安全令牌', ['S3'], async () => {
+    await tool(page, '微软安全令牌', '尚未绑定').click();
+    await fillSecret(page.getByRole('textbox', { name: '请输入支付密码', exact: true }), payPassword);
+    await visibleLast(page, 'button', '下一步').click();
+    // Authenticator 下载说明页
+    await visibleLast(page, 'button', '下一步').click();
+    await page.getByText(/复制26位密钥/).first().waitFor({ timeout: 15_000 });
+    const { secret, diag } = await readTotpSecret(page);
+    if (!secret) {
+      noFailShot.add('S4'); // 当前页显示密钥，失败时不截图
+      throw new Error(`绑定页没读到 26 位密钥（${diag}）`);
+    }
+    totpSecret = secret; // 不打印、不截图
+    // 账号要留着长期用时：停在密钥页，由人把密钥存进 test-env.toml，再点 Inspector 的 Resume 继续（需 --headed）
+    if (process.env.SCENARIO_PAUSE_2FA === '1') {
+      console.log('[等待] 2FA 密钥页：请自行保存密钥，然后点 Playwright Inspector 的 Resume 继续');
+      await page.pause();
+    }
+    await visibleLast(page, 'button', '下一步').click();
+    await visibleLast(page, 'textbox', '请输入验证码').fill(await freshTotp(totpSecret));
+    await clearToasts(page);
+    await submitAndWait(page, '确认', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
+    await toast('CP4-1', '绑定成功');
+    await gotoSecurityCenter(page);
+    // CP4-2（绑定完成后才截图，不截密钥页）
+    await expect(tool(page, '微软安全令牌', '已完成'), 'CP4-2 微软安全令牌').toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('body'), 'CP4-2 待优化计数').toContainText('您有 2 项待优化');
+    await checkpointShot(page, testInfo, 'CP4-2 安全中心');
+  });
+
+  // 绑定银行卡要求已设置支付密码（2026-12-11 实跑：未设置时提示「为了您的账号安全，请先绑定支付密码。」）
+  // 2026-12-11 实跑：未绑 2FA 时提示「为了您的账号安全，请至少绑定 1 种安全验证。」，所以也依赖 S4
+  await seg('S5', '绑定银行卡', ['S2', 'S3', 'S4'], async () => {
+    await gotoAccountTab(page, '银行卡');
+    await page.getByRole('button', { name: '添加本人银行卡', exact: true }).click();
+    await pickDefault(page, '请选择开户银行');
+    await pickDefault(page, '请选择省份');
+    await pickDefault(page, '请选择城市');
+    await page.getByRole('textbox', { name: '请输入开户支行', exact: true }).fill(BANK_BRANCH);
+    await page.getByRole('textbox', { name: '请输入银行卡号', exact: true }).fill(p.bankCardNo);
+    await page.getByRole('textbox', { name: '请再次输入银行卡号', exact: true }).fill(p.bankCardNo);
+    await clearToasts(page);
+    await submitAndWait(page, '完成', page.getByRole('textbox', { name: '请再次输入银行卡号', exact: true }).last());
+    await toast('CP5-1', '添加成功');
+    // CP5-2：工商银行 / 储蓄卡 / 尾号: ****{后 2 位}
+    const body = page.locator('body');
+    await expect(body, 'CP5-2 银行').toContainText('工商银行', { timeout: 15_000 });
+    await expect(body, 'CP5-2 卡类型').toContainText('储蓄卡');
+    await expect(body, 'CP5-2 尾号').toContainText(new RegExp(`\\*{4}\\s*${p.bankCardNo.slice(-2)}`));
+    await checkpointShot(page, testInfo, 'CP5-2 银行卡');
+  });
+
+  await seg('S6', '绑定虚拟币地址', ['S3', 'S4'], async () => {
+    await gotoAccountTab(page, '虚拟币');
+    await page.getByRole('button', { name: '添加虚拟币', exact: true }).click();
+    await securityVerify(page, totpSecret);
+    await pickDefault(page, '请选择交易所');
+    await page.getByRole('textbox', { name: '请输入账户地址', exact: true }).fill(p.vcAddress);
+    await page.getByRole('textbox', { name: '请再次输入账户地址', exact: true }).fill(p.vcAddress);
+    await clearToasts(page);
+    await submitAndWait(page, '提交', page.getByRole('textbox', { name: '请再次输入账户地址', exact: true }).last());
+    await toast('CP6-1', '添加成功');
+    // CP6-2：USDT-TRC20 / ****{后 2 位}
+    await expect(page.locator('body'), 'CP6-2 币种').toContainText('USDT-TRC20', { timeout: 15_000 });
+    await expect(page.locator('body'), 'CP6-2 地址').toContainText(new RegExp(`\\*{4}\\s*${p.vcAddress.slice(-2)}`));
+    await checkpointShot(page, testInfo, 'CP6-2 虚拟币');
+  });
+
+  await seg('S7', '绑定数字货币地址', ['S3', 'S4'], async () => {
+    await gotoAccountTab(page, '数字货币');
+    await page.getByRole('button', { name: '添加数字货币', exact: true }).click();
+    await securityVerify(page, totpSecret);
+    await page.getByRole('textbox', { name: '请输入收币地址', exact: true }).fill(p.dcAddress);
+    await page.getByRole('textbox', { name: '请再次输入收币地址', exact: true }).fill(p.dcAddress);
+    await pickDefault(page, '请选择所属币商');
+    await clearToasts(page);
+    await submitAndWait(page, '完成', page.getByRole('textbox', { name: '请再次输入收币地址', exact: true }).last()); // 「数字币绑定」弹层
+    await toast('CP7-1', '添加成功');
+    // CP7-2：TOPAY / 数字货币 / {后 4 位}
+    await expect(page.locator('body'), 'CP7-2 币商').toContainText('TOPAY', { timeout: 15_000 });
+    await expect(page.locator('body'), 'CP7-2 地址').toContainText(p.dcAddress.slice(-4));
+    await checkpointShot(page, testInfo, 'CP7-2 数字货币');
+  });
+
+  await seg('S8', '绑定支付宝', ['S3', 'S4'], async () => {
+    await gotoAccountTab(page, '支付宝');
+    await page.getByRole('button', { name: '添加本人支付宝', exact: true }).click();
+    await securityVerify(page, totpSecret);
+    await page.getByRole('textbox', { name: '请输入支付宝账号', exact: true }).fill(p.alipayAccount);
+    await clearToasts(page);
+    await submitAndWait(page, '完成', page.getByRole('textbox', { name: '请输入支付宝账号', exact: true }).last());
+    await toast('CP8-1', '添加成功');
+    // CP8-2：支付宝 / Alipay / 账号: ****{@ 前后 4 位}@example.com
+    const local = p.alipayAccount.split('@')[0];
+    await expect(page.locator('body'), 'CP8-2 Alipay').toContainText('Alipay', { timeout: 15_000 });
+    await expect(page.locator('body'), 'CP8-2 账号').toContainText(`${local.slice(-4)}@example.com`);
+    await checkpointShot(page, testInfo, 'CP8-2 支付宝');
+  });
+
+  const ensureAdmin = async (): Promise<Page> => {
+    if (admin) return admin;
+    admin = await newAdminPage(browser);
+    try {
+      await loginAdmin(admin); // ADMIN_MANUAL_CAPTCHA=1 时由人输入图片验证码
+    } catch (e) {
+      await checkpointShot(admin, testInfo, 'FAIL 后台登录').catch(() => {});
+      throw e;
+    }
+    return admin;
+  };
+
+  await seg('S9', '绑定邮箱', ['S3', 'S4'], async () => {
+    await gotoSecurityCenter(page);
+    await tool(page, '安全邮箱', '尚未绑定').click();
+    await securityVerify(page, totpSecret);
+    await page.getByRole('textbox', { name: '请输入邮箱', exact: true }).fill(p.email);
+    await clearToasts(page);
+    const since = Date.now();
+    await page.getByRole('button', { name: '获取验证码', exact: true }).click();
+    await toast('CP9-1', '验证码已发送');
+    const code = await adminCode(await ensureAdmin(), 'email', p.email, since);
+    if (!code) {
+      results.S9 = 'BLOCKED';
+      testInfo.annotations.push({ type: 'S9 BLOCKED', description: '后台 60 秒内未查到邮件验证码' });
+      return;
+    }
+    await visibleLast(page, 'textbox', '请输入验证码').fill(code);
+    await clearToasts(page);
+    await submitAndWait(page, '确定', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
+    await toast('CP9-2', '绑定成功');
+    await gotoSecurityCenter(page);
+    // CP9-3
+    await expect(tool(page, '安全邮箱', '已完成'), 'CP9-3 安全邮箱').toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('body'), 'CP9-3 待优化计数').toContainText('您有 1 项待优化');
+    await checkpointShot(page, testInfo, 'CP9-3 安全中心');
+  });
+
+  await seg('S10', '绑定安全手机号', ['S3', 'S4'], async () => {
+    await gotoSecurityCenter(page);
+    await tool(page, '安全手机号', '尚未绑定').click();
+    await securityVerify(page, totpSecret);
+    await page.getByRole('textbox', { name: '请输入手机号码', exact: true }).fill(p.phone);
+    await clearToasts(page);
+    const since = Date.now();
+    await page.getByRole('button', { name: '获取验证码', exact: true }).click();
+    await toast('CP10-1', '验证码已发送');
+    const code = await adminCode(await ensureAdmin(), 'sms', p.phone, since);
+    if (!code) {
+      results.S10 = 'BLOCKED';
+      testInfo.annotations.push({ type: 'S10 BLOCKED', description: '后台 60 秒内未查到短信验证码' });
+      return;
+    }
+    await visibleLast(page, 'textbox', '请输入验证码').fill(code);
+    await clearToasts(page);
+    await submitAndWait(page, '确定', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
+    await toast('CP10-2', '绑定成功');
+    await gotoSecurityCenter(page);
+    // CP10-3（按 2026-12-10 页面断言「5/5」，待确认 #19）
+    const body = page.locator('body');
+    await expect(body, 'CP10-3 保障项').toContainText('5 项安全保障中', { timeout: 15_000 });
+    await expect(body, 'CP10-3 计数').toContainText('5/5');
+    for (const name of ['支付密码', '微软安全令牌', '安全邮箱', '安全手机号']) {
+      await expect(tool(page, name, '已完成'), `CP10-3 ${name}`).toBeVisible();
+    }
+    await checkpointShot(page, testInfo, 'CP10-3 安全中心');
+  });
+
+  if (admin) await (admin as Page).context().close().catch(() => {});
+
+  testInfo.annotations.push({
+    type: '段结果',
+    description: Object.entries(results)
+      .map(([k, v]) => `${k} ${v}`)
+      .join('；'),
+  });
+  const pops = popupLog(page).filter((e) => e.layer === 2);
+  if (pops.length) testInfo.annotations.push({ type: '未登记弹窗（请登记到 _lib/popups.ts）', description: pops.map((e) => `${e.name} → ${e.action}`).join('；') });
+  if (unstable.length) testInfo.annotations.push({ type: '不稳定（toast 未捕获）', description: unstable.join('；') });
+  expect(failures, '失败的段').toEqual([]);
+});

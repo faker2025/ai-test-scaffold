@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "playwright-pc": {
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@0.0.86",
+        "--viewport-size=1440x900",
+        "--caps=vision",
+        "--user-data-dir=.playwright-mcp/profile-pc",
+        "--output-dir=.playwright-mcp/output",
+        "--secrets=.playwright-mcp/secrets.env"
+      ]
+    },
+    "playwright-h5": {
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@0.0.86",
+        "--device=iPhone 15",
+        "--caps=vision",
+        "--user-data-dir=.playwright-mcp/profile-h5",
+        "--output-dir=.playwright-mcp/output",
+        "--secrets=.playwright-mcp/secrets.env"
+      ]
+    },
+    "figma": {
+      "url": "https://mcp.figma.com/mcp"
+    }
+  }
+}

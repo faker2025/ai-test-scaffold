@@ -1,0 +1,8 @@
+---
+description: 根据原型 / PRD / Figma / 截图为 Web 或移动端 UI 生成可执行页面用例（对应 task-specs/04-web-test）。用于 UI 用例、Web 测试用例、页面用例。纯接口无界面时不适用。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/web-testcase-generator/SKILL.md -->
+
+完整读取 @skills/web-testcase-generator/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

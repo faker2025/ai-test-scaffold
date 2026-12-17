@@ -1,0 +1,8 @@
+---
+description: 把现场记录、失败日志、执行结果整理为标准化缺陷报告，或对回归失败做分诊（对应 task-specs/05-defect-report）。用于写缺陷、Bug 报告、提单、失败分诊。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/defect-reporting/SKILL.md -->
+
+完整读取 @skills/defect-reporting/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。

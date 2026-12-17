@@ -1,0 +1,13 @@
+{
+  "name": "ai-test-scaffold",
+  "private": true,
+  "description": "场景回归脚本运行依赖（scenarios/），首次使用运行 npm install",
+  "scripts": {
+    "scenario": "python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts",
+    "scenario:venues": "python scripts/venue-replay.py",
+    "scenario:sports": "python scripts/sports-replay.py"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

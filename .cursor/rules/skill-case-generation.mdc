@@ -1,0 +1,8 @@
+---
+description: 把测试点清单展开为可执行、可断言的测试用例表，覆盖正常/异常/边界/安全（对应 task-specs/02-test-case-generation）。用于生成测试用例、用例设计。无测试点时先用 requirement-analysis。
+globs:
+alwaysApply: false
+---
+<!-- 自动生成：scripts/sync-ai-tools.sh，勿手改。源文件：skills/case-generation/SKILL.md -->
+
+完整读取 @skills/case-generation/SKILL.md 并严格按其 SOP 执行；同时遵守 @AGENTS.md 。
