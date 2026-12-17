@@ -1,4 +1,4 @@
-// 由 scenario.md 生成。默认离线预演，显式 --review 只读，--new 仅限本轮授权的 UAT 模拟额度。
+// 由 scenario.md 生成。默认离线预演，显式 --review 只读，--new 仅限本轮授权的测试环境模拟额度。
 // npm run scenario:venues -- --review
 // npm run scenario:venues -- --preview
 import { test, expect, type Browser, type Page } from '@playwright/test';
@@ -7,7 +7,7 @@ import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
-import { amounts, describe, type Journal, ledgerRoot, localDay, planFrom, playOnce, requireSafe, UnresolvedRound, walletGuidance } from './run';
+import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, planFrom, playOnce, requireSafe, UnresolvedRound, walletGuidance } from './run';
 import { verify } from './verify';
 import { isSports } from './accounting';
 import { needsQuery, switchStatus, type Matches } from './review';
@@ -25,15 +25,15 @@ function preflight() {
   const result = execFileSync('python', ['scripts/test-env.py', 'show'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONUTF8: '1' },
   });
-  requireSafe(!/\[WARN\]|\[FAIL\]/.test(result) && result.includes('当前环境：uat（'),
-    '环境不一致或有警告。检查 AI_TEST_ENV=uat 下的 test-env.py show，未登录');
+  requireSafe(!/\[WARN\]|\[FAIL\]/.test(result) && result.includes('当前环境：' + env('TESTENV_NAME') + '（'),
+    '环境不一致或有警告。检查该环境的 test-env.py show，未登录');
   for (const key of ['TESTENV_ADMIN_URL', 'TESTENV_H5_URL']) {
     const url = new URL(env(key));
     const field = key === 'TESTENV_ADMIN_URL' ? 'admin_url' : 'h5_url';
     const configured = result.split(/\r?\n/).find(line => line.startsWith(field + ' = '))?.split(' = ')[1];
     const protocol = url.protocol === 'https:' || (field === 'admin_url' && url.protocol === 'http:');
-    requireSafe(protocol && /uat/i.test(url.hostname) && !url.username && !url.password &&
-      configured && new URL(configured).href === url.href, '必须使用环境工具配置的 UAT 站点');
+    requireSafe(protocol && isTestHost(url, process.env) && !url.username && !url.password &&
+      configured && new URL(configured).href === url.href, '必须使用环境工具配置的测试站点');
   }
 }
 
@@ -68,7 +68,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ playwright
       if (journal) {
         if (plan.resolution) candidate = journal.candidate(plan.resolution);
         plan.only = journal.header.only;
-        requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在 UAT 范围内');
+        requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在环境配置范围内');
       }
       // 预演和锁冲突不启动浏览器。后台经公司测试网络直连，前台沿用默认网络。
       pc = await playwright.chromium.launch({ channel: 'chrome', headless, args: ['--no-proxy-server'] });

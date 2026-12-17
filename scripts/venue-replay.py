@@ -14,7 +14,8 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="UAT 娱乐场馆。默认预演，不登录。")
+    parser = argparse.ArgumentParser(description="娱乐场馆。默认预演，不登录。")
+    parser.add_argument("--env", default="uat", metavar="环境键", help="test-env.toml 里的测试环境，默认 uat，SIT 为 test")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new", metavar="YYYYMMDD-NN", help="仅本轮新建测试订单，须加 --sandbox")
     mode.add_argument("--check", metavar="YYYYMMDD-NN", help="按本机已有轮次只查后台")
@@ -24,7 +25,7 @@ def main():
     parser.add_argument("--only", help="中文场馆名，多个用英文逗号分隔")
     parser.add_argument("--count", choices=["1", "2"], default="2")
     parser.add_argument("--limit", type=int, choices=range(1, 11), default=10)
-    parser.add_argument("--sandbox", action="store_true", help="确认本轮使用 UAT 模拟额度，准许转入和下注")
+    parser.add_argument("--sandbox", action="store_true", help="确认本轮使用模拟额度，准许转入和下注")
     parser.add_argument("--prepare", action="store_true", help="仅限 --new，自动转入并验证选场或选桌后离场，不提交")
     parser.add_argument("--h40", action="store_true", help="仅额外允许 EB 真人第二笔 H40 闲 20")
     parser.add_argument("--eb-reviewed", action="store_true", help="已核对 EB 体育历史未决记录，授权本轮新赛事")
@@ -68,7 +69,7 @@ def main():
     child = {k: v for k, v in os.environ.items()
              if not k.upper().startswith(("TESTENV_", "SCENARIO_VENUE_", "SCENARIO_SPORTS_"))}
     child.update({
-        "AI_TEST_ENV": "uat",
+        "AI_TEST_ENV": args.env,
         "SCENARIO_TRACE": "0",
         "SCENARIO_VENUE_MODE": action,
         "SCENARIO_VENUE_PREPARE": "1" if args.prepare else "0",

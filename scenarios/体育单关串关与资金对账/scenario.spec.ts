@@ -1,5 +1,5 @@
 // npm run scenario:sports                 离线预演
-// npm run scenario:sports -- --review    UAT 草稿预检，零提交
+// npm run scenario:sports -- --review    草稿预检，零提交，其他环境加 --env <环境键>
 import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -82,7 +82,7 @@ test('体育单关串关与资金对账', async ({ playwright, headless }, info)
       } else if (plan.mode === 'check') {
         ledger = SportsLedger.read(root, plan.run, member, plan.reviewed ? 'reviewed' : 'check');
       }
-      log('PASS', 'CP1-1 UAT 配置与模式校验通过');
+      log('PASS', 'CP1-1 ' + env('TESTENV_NAME') + ' 配置与模式校验通过');
       pc = await playwright.chromium.launch({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false });

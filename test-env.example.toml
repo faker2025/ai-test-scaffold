@@ -27,6 +27,8 @@ pc_url    = "https://staging.example.com"
 h5_url    = "https://m-staging.example.com"
 admin_url = "https://admin-staging.example.com"
 api_base  = "https://api-staging.example.com"
+# venues   = ["OP体育", "EB体育"]       # 投注场景必填，该环境已开放的场馆，名称与场景文档一致
+# sandbox  = true                      # 非 uat 环境跑投注场景必填，由测试负责人确认该环境用模拟额度后再写
 # ledger_dir = "/绝对路径/qa-ledger"   # 可选，投注场景的固定流水目录，说明见 scenarios/README.md「固定流水目录」
 
 [staging.accounts.admin]         # 管理后台 · 超级管理员

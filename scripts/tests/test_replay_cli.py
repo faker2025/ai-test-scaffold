@@ -66,6 +66,8 @@ class ReplayCliTest(unittest.TestCase):
                     cmd, child = self.invoke(scene, "--" + mode, *args, env={"TESTENV_NAME": "stale"})
                     self.assertEqual(cmd[:3], [sys.executable, "scripts/test-env.py", "run"])
                     self.assertEqual(child["AI_TEST_ENV"], "uat")
+                    _, sit = self.invoke(scene, "--env", "test", "--" + mode, *args, env={"AI_TEST_ENV": "uat"})
+                    self.assertEqual(sit["AI_TEST_ENV"], "test")
                     self.assertNotIn("TESTENV_NAME", child)
                     prefix = f"SCENARIO_{scene.upper()}_"
                     self.assertEqual(child[prefix + "MODE"], mode)

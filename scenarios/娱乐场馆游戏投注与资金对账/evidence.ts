@@ -57,7 +57,7 @@ export class Evidence {
       '# 娱乐场馆游戏投注与资金对账 · ' + this.plan.mode + ' ' + this.plan.run, '',
       ...(warning ? ['> ' + warning, ''] : []),
       this.plan.mode === 'preview' ? '仅离线预演，未登录，未执行业务步骤。' :
-        'UAT 模拟环境，账号键 cash_user / admin，上海时间。草稿待人工复核。', '',
+        '环境 ' + process.env.TESTENV_NAME + '（模拟额度），账号键 cash_user / admin，上海时间。草稿待人工复核。', '',
       describe(this.plan), '', '| 时间 | 段 | 结果 | 说明 |', '|---|---|---|---|', ...this.lines, '',
       '## 逐笔流水', '',
       ...attempts.map((a, index) => '- #' + (index + 1) + ' ' + a.venue + ' ' + localTime(a.at) + ' 计划金额 ' + a.amount +

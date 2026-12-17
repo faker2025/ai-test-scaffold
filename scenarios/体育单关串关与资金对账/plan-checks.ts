@@ -31,6 +31,13 @@ export function checkPlan(): void {
     { ...review, SCENARIO_SPORTS_RUN: check.SCENARIO_SPORTS_RUN }, { ...uat, SCENARIO_SPORTS_MODE: 'other' },
   ]) assert.throws(() => plan(item));
 
+  // 其他环境须登记 sandbox，生产标记始终拒绝
+  const sit = { TESTENV_NAME: 'test', AI_TEST_ENV: 'test', TESTENV_SANDBOX: 'True' };
+  assert.equal(plan({ ...fresh, ...sit }).mode, 'new');
+  assert.throws(() => plan({ ...fresh, ...sit, TESTENV_SANDBOX: 'false' }), /sandbox/);
+  assert.throws(() => plan({ ...fresh, ...sit, TESTENV_PRODUCTION: 'true' }), /生产/);
+  assert.throws(() => plan({ ...fresh, ...sit, AI_TEST_ENV: 'uat' }), /不一致/);
+
   const e: NodeJS.ProcessEnv = { ...uat, TESTENV_H5_URL: 'https://uat.invalid/', TESTENV_ADMIN_URL: 'http://uat-admin.invalid/' };
   const lines = ['# 当前环境：uat（离线样例）', 'h5_url = ' + e.TESTENV_H5_URL, 'admin_url = ' + e.TESTENV_ADMIN_URL];
   for (const role of ['cash_user', 'admin']) {
@@ -47,4 +54,8 @@ export function checkPlan(): void {
   for (const bad of ['http://uat.invalid/', 'https://mock@uat.invalid/', 'https://prod.invalid/', 'invalid']) {
     assert.throws(() => validateConfig({ ...e, TESTENV_H5_URL: bad }, report.replace(e.TESTENV_H5_URL!, bad)), /站点/);
   }
+  const sitReport = report.replace('：uat（', '：test（').replaceAll('uat', 'sit');
+  const sitEnv = { ...e, ...sit, TESTENV_H5_URL: 'https://sit.invalid/', TESTENV_ADMIN_URL: 'http://sit-admin.invalid/' };
+  validateConfig(sitEnv, sitReport);
+  assert.throws(() => validateConfig(sitEnv, sitReport.replace('：test（', '：uat（')), /警告/);
 }

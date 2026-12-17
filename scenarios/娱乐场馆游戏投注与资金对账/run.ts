@@ -17,6 +17,23 @@ export type Plan = {
 export function requireSafe(condition: unknown, why: string): asserts condition {
   if (!condition) throw Error(why);
 }
+// UAT 靠域名识别。其他环境由测试负责人在配置里写 sandbox = true，确认该环境用模拟额度。
+export function requireTestEnv(e: NodeJS.ProcessEnv) {
+  const name = e.TESTENV_NAME;
+  requireSafe(name && (!e.AI_TEST_ENV || e.AI_TEST_ENV === name) &&
+    (!e.TESTENV_PRODUCTION || e.TESTENV_PRODUCTION === 'false'), '环境不一致或为生产环境，禁止运行');
+  requireSafe(name === 'uat' || e.TESTENV_SANDBOX?.toLowerCase() === 'true',
+    '该环境未登记 sandbox = true，须由测试负责人确认使用模拟额度后再运行');
+}
+const envFlag = () => ['', 'uat'].includes(process.env.TESTENV_NAME ?? '') ? '' : ' --env ' + process.env.TESTENV_NAME;
+export const isTestHost = (url: URL, e: NodeJS.ProcessEnv) => e.TESTENV_NAME !== 'uat' || /uat/i.test(url.hostname);
+
+// 流水归属按环境加会员区分，同名会员在不同环境互不影响。UAT 的算法不变，旧流水照常可读。
+export function ownerId(member: string) {
+  requireSafe(member.trim(), '缺少会员');
+  return createHash('sha256').update((process.env.TESTENV_NAME || 'uat') + '/' + member).digest('hex');
+}
+
 const validDay = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(s)) &&
   new Date(s).toISOString().slice(0, 10) === s;
 const validRun = (s: string) => /^\d{8}-(?!00)\d\d$/.test(s) &&
@@ -36,7 +53,7 @@ export class UnresolvedRound extends Error {
     const command = reason === '体育单关串关未核流水' ? 'sports' : 'venues';
     super(reason === '流水损坏或归属不明' || reason === '后台核单凭证与已受理流水不符' ?
       run + ' ' + reason + '，禁止新增，请人工检查原流水' :
-      reason + '，禁止新增。先运行 npm run scenario:' + command + ' -- --check ' + run +
+      reason + '，禁止新增。先运行 npm run scenario:' + command + ' -- --check ' + run + envFlag() +
       (reason === '钱包未核清' && venue ? '。' + walletGuidance(venue) : ''));
   }
 }
@@ -58,11 +75,11 @@ export function planFrom(env: NodeJS.ProcessEnv, today = localDay()): Plan {
   if (mode === 'review' || mode === 'date') requireSafe(validDay(run), '无效查询日期');
   if (mode === 'check' || mode === 'new') requireSafe(validRun(run), '轮次应为 YYYYMMDD-NN，序号 01 至 99');
   if (mode !== 'preview') {
-    requireSafe(env.TESTENV_NAME === 'uat' && env.TESTENV_PRODUCTION !== 'true', '只允许运行 UAT');
+    requireTestEnv(env);
     requireSafe(!env.SCENARIO_DRY_RUN || env.SCENARIO_DRY_RUN === '0', '当前为预演。请清除 SCENARIO_DRY_RUN 后再运行在线模式');
     requireSafe(!env.SCENARIO_TRACE || env.SCENARIO_TRACE === '0', '本场景禁用含明文输入的跟踪记录');
     const configured = env.TESTENV_VENUES?.split(',').map(s => s.trim());
-    if (mode !== 'check') requireSafe(only.every(v => configured?.includes(v)), '未在 UAT 配置中启用所选场馆');
+    if (mode !== 'check') requireSafe(only.every(v => configured?.includes(v)), '未在环境配置 venues 中启用所选场馆');
   }
   if (mode === 'new') {
     requireSafe(run.startsWith(today.replace(/-/g, '') + '-'), '只允许当天新轮次，历史轮次请用 --check');
@@ -126,11 +143,6 @@ type ReviewEntry = { action: 'review'; at: number; resolution: Resolution };
 type VerifiedEntry = { action: 'verified'; at: number; venue: Venue; indices: number[] };
 type Tail = { opening: number; closing: number };
 type WalletEntry = { action: 'enter' | 'reconciled' | 'manual'; venue: Venue; at: number; tail?: Tail; ref?: string };
-
-function ownerId(member: string) {
-  requireSafe(member.trim(), '缺少会员');
-  return createHash('sha256').update('uat/' + member).digest('hex');
-}
 
 function readHeader(root: string, run: string): History {
   const header: History = JSON.parse(readFileSync(path.join(root, run, 'plan.json'), 'utf8'));

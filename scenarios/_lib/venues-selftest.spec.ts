@@ -1,6 +1,6 @@
 // 仅使用离线页面、合成数据和本机脱敏截图。不要在此文件加载用户配置。
 import { test, expect } from '@playwright/test';
-import { Journal, amounts, describe, planFrom, playOnce, ledgerRoot, localDay, localTime, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { Journal, amounts, describe, planFrom, playOnce, ledgerRoot, localDay, localTime, ownerId, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { lockPort, lockRun } from './run-lock';
 import { openSession } from '../娱乐场馆游戏投注与资金对账/session';
 import { SportsLedger } from '../体育单关串关与资金对账/ledger';
@@ -9,6 +9,7 @@ import { matchOrders, orderDays } from '../娱乐场馆游戏投注与资金对�
 import { Evidence } from '../娱乐场馆游戏投注与资金对账/evidence';
 import { needsQuery, ordersVerified, reviewCandidate, switchStatus, type Resolution } from '../娱乐场馆游戏投注与资金对账/review';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -172,12 +173,20 @@ test('不填写授权也能只读，写模式拒绝超限、其他环境、未�
   expect(planFrom({}).mode).toBe('preview');
   expect(plan({ SCENARIO_VENUE_MODE: 'review', SCENARIO_VENUE_RUN: '', SCENARIO_VENUE_SANDBOX: '0' }).run).toBe('2026-12-16');
   for (const bad of [
-    { TESTENV_NAME: 'prod' }, { SCENARIO_DRY_RUN: '1' }, { SCENARIO_VENUE_COUNT: '3' },
+    { TESTENV_NAME: 'prod' }, { TESTENV_NAME: 'test', TESTENV_SANDBOX: 'true', TESTENV_PRODUCTION: 'true' }, { SCENARIO_DRY_RUN: '1' }, { SCENARIO_VENUE_COUNT: '3' },
     { SCENARIO_VENUE_ONLY: '双赢棋牌' }, { SCENARIO_VENUE_ONLY: 'EB体育' }, { SCENARIO_VENUE_ONLY: 'OP彩票,OP彩票' },
     { SCENARIO_VENUE_LIMIT: '11' }, { SCENARIO_VENUE_ONLY: 'OP体育', SCENARIO_VENUE_LIMIT: '5' },
     { SCENARIO_VENUE_SANDBOX: '0' }, { SCENARIO_VENUE_RUN: '../a' }, { SCENARIO_VENUE_RUN: '20261215-01' },
     { SCENARIO_VENUE_MODE: 'review', SCENARIO_VENUE_RUN: '2026-02-30' },
   ]) expect(() => plan(bad)).toThrow();
+  expect(plan({ TESTENV_NAME: 'test', TESTENV_SANDBOX: 'true' }).mode).toBe('new');
+  const owners = ['uat', 'test'].map(name => {
+    const old = process.env.TESTENV_NAME;
+    process.env.TESTENV_NAME = name;
+    try { return ownerId('mock'); } finally { if (old === undefined) delete process.env.TESTENV_NAME; else process.env.TESTENV_NAME = old; }
+  });
+  expect(owners[0]).toBe(createHash('sha256').update('uat/mock').digest('hex'));
+  expect(owners[1]).not.toBe(owners[0]);
   expect(amounts(plan({ SCENARIO_VENUE_ONLY: 'EB真人' }), 'EB真人')).toEqual([10, 10]);
   expect(amounts(plan({ SCENARIO_VENUE_ONLY: 'EB真人', SCENARIO_VENUE_H40: '1' }), 'EB真人')).toEqual([10, 20]);
   expect(localDay(Date.parse('2026-12-15T16:00:00Z'))).toBe('2026-12-16');

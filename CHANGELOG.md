@@ -9,6 +9,8 @@
 
 ### Added
 
+- 2026-12-17 四个场景支持任一测试环境：投注场景新增 `--env`（默认 `uat`），非 `uat` 环境须在配置写 `sandbox = true`，流水按环境区分会员；[/qa](skills/qa/SKILL.md) 可指定环境，如 `/qa 执行 SIT …`。生产仍拒绝
+
 - 2026-12-17 [/qa Skill](skills/qa/SKILL.md) 的执行机器人由 Paseo-Bot 改为 Paseo-Bot2
 
 - 2026-12-17 为公开仓库清理内容：删除全部实测截图、回放、执行记录和落地方案，只保留两个投注场景的 `context.md`。脚本比对用的参考图涂去无关内容后移到 `scenarios/娱乐场馆游戏投注与资金对账/refs/`，`examples/*/evidence/` 改为不入库

@@ -1,9 +1,8 @@
 // 由调用方持有该会员的占用登记。只有 begin 落盘成功才允许点击一次。
-import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { precision, units } from '../娱乐场馆游戏投注与资金对账/accounting';
-import { UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { ownerId as accountId, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { providers, kinds, type Order, type Slip } from './model';
 
 // adjustment 由相邻两张的余额推算，重读旧流水也能还原，无须改写原始事件。
@@ -14,10 +13,7 @@ type Event =
   | { action: 'verified'; at: number }
   | { action: 'reviewed'; at: number; ref: string };
 
-function ownerId(member: string) {
-  if (!member.trim()) throw Error('缺少会员');
-  return createHash('sha256').update('uat/' + member.trim().toLowerCase()).digest('hex');
-}
+const ownerId = (member: string) => accountId(member.trim().toLowerCase());
 
 function ledgerPath(root: string, run: string) {
   const date = run.slice(0, 4) + '-' + run.slice(4, 6) + '-' + run.slice(6, 8);

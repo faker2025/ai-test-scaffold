@@ -1,4 +1,4 @@
-"""体育 Tab 独立入口。预演不读取测试账号，在线模式只使用本次 UAT 配置。"""
+"""体育 Tab 独立入口。预演不读取测试账号，在线模式只使用本次指定环境的配置。"""
 import argparse
 from datetime import datetime, timedelta, timezone
 import os
@@ -15,13 +15,14 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 def main():
     parser = argparse.ArgumentParser(description="体育 Tab 单关和 2 串 1，默认离线预演。", allow_abbrev=False)
+    parser.add_argument("--env", default="uat", metavar="环境键", help="test-env.toml 里的测试环境，默认 uat，SIT 为 test")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--preview", action="store_true", help="仅离线检查计划")
     modes.add_argument("--review", action="store_true", help="双端预检，停在提交前，后台只读")
     modes.add_argument("--check", metavar="YYYYMMDD-NN", help="仅在后台核对原轮次，不补投")
     modes.add_argument("--new", metavar="YYYYMMDD-NN", help="当天新轮次，须同时指定 --sandbox")
     modes.add_argument("--resume", metavar="YYYYMMDD-NN", help="先核对已扣款的原单，再仅执行当天未尝试的票型，须 --sandbox")
-    parser.add_argument("--sandbox", action="store_true", help="确认本轮只用已授权的 UAT 模拟额度")
+    parser.add_argument("--sandbox", action="store_true", help="确认本轮只用已授权的模拟额度")
     parser.add_argument("--amount", choices=[str(i) for i in range(1, 11)], metavar="1-10",
                         help="每张总额，默认 10，2 串 1 也只计一张")
     parser.add_argument("--reviewed", metavar="QA-123", help="人工已复核原注单及钱包的证据编号，仅配合 --check")
@@ -55,7 +56,7 @@ def main():
     # 不沿用上一轮注入的账号、场馆、操作模式及授权。
     child = {k: v for k, v in os.environ.items()
              if not k.upper().startswith(("TESTENV_", "SCENARIO_VENUE_", "SCENARIO_SPORTS_"))}
-    child.update(AI_TEST_ENV="uat", PYTHONUTF8="1", SCENARIO_TRACE="0",
+    child.update(AI_TEST_ENV=args.env, PYTHONUTF8="1", SCENARIO_TRACE="0",
                  SCENARIO_SPORTS_MODE=mode, SCENARIO_SPORTS_RUN=run,
                  SCENARIO_SPORTS_SANDBOX="1" if args.sandbox else "0",
                  SCENARIO_SPORTS_REVIEWED=args.reviewed or "")

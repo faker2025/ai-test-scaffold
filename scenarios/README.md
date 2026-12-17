@@ -67,13 +67,23 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 四个场景的在线模式都会先登记占用，包括只读查询，见[多人同时跑](#多人同时跑)。新建或续跑遇到未核流水时，先按提示的场景和原轮次执行 `--check`。查单不会提交订单，匹配成功后会在本机留存核实结果。
 
+### 选择环境
+
+四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境一律拒绝。
+
+- 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。
+- 娱乐场馆、体育：命令后加 `--env <环境键>`，如 `npm run scenario:sports -- --review --env test`，不写为 `uat`。这两个场景不读取当前终端的 `AI_TEST_ENV`，避免误用环境。
+- 投注场景还要求该环境写好 `venues`。非 `uat` 环境另须写 `sandbox = true`，由测试负责人确认用的是模拟额度后再加，缺少时在登录前停止。
+- 流水按环境区分会员，`--check` 和 `--resume` 必须用原轮次的环境。各环境共用轮次编号，用过的不能再用。
+- 投注场景目前只在 UAT 实测过。换到其他环境先跑 `--review`，再跑 `--new`。
+
 ### 固定流水目录
 
 两场景靠本机流水防止重复投注，默认存在仓库内的 `.playwright-mcp/`。机器人每次新建工作区、或会清理旧工作区的机器，须把流水固定到仓库外，否则新工作区看不到旧单。
 
 1. 在固定目录下准备 `venue-runs/` 和 `sports-runs/`，把原机 `.playwright-mcp/` 下这两个目录的全部内容原样复制过去。含未核轮次，不删减、不改写。
-2. 在该机器 `test-env.toml` 的 `[uat]` 表中写 `ledger_dir = "/绝对路径"`。`test-env.toml` 也放在仓库外，用 `AI_TEST_ENV_FILE` 指定。
-3. 运行 `python scripts/test-env.py show`（`AI_TEST_ENV=uat`），确认输出里有 `ledger_dir`。
+2. 在该机器 `test-env.toml` 的每个环境表（如 `[uat]`、`[test]`）中写同一个 `ledger_dir = "/绝对路径"`。`test-env.toml` 也放在仓库外，用 `AI_TEST_ENV_FILE` 指定。
+3. 运行 `python scripts/test-env.py show`（`AI_TEST_ENV` 为要用的环境），确认输出里有 `ledger_dir`。
 
 配置后，路径不是绝对路径或缺少任一目录时在登录前停止。脚本只能检查目录存在，不能判断流水是否复制完整。迁移后只在这一台机器上跑新轮次，两台机器之间没有防重。
 
@@ -87,7 +97,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 - **自己的账号文件**：放在仓库外的同一个目录，一人一个，如 `owen.toml`，用 `AI_TEST_ENV_FILE` 指定。
 - **自己的工作目录**：单独克隆或建 git worktree，并执行一次 `npm install`。
 
-账号目录里先放一份 `base.toml`，写好站点地址、`venues`、`ledger_dir`、`new_user` 和共用的 `user`，**不放**个人的 `cash_user` 和 `admin`。之后用命令存个人账号，第一次会自动从 `base.toml` 复制：
+账号目录里先放一份 `base.toml`，按环境（UAT 为 `[uat]`，SIT 为 `[test]`）写好站点地址、`venues`、`ledger_dir`、`new_user` 和共用的 `user`，**不放**个人的 `cash_user` 和 `admin`。之后用命令存个人账号，第一次会自动从 `base.toml` 复制：
 
 ```bash
 export AI_TEST_ENV=uat AI_TEST_ENV_FILE=<账号目录>/owen.toml
