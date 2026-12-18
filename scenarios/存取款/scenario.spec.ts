@@ -356,6 +356,11 @@ test('存取款', async ({ page, browser }, testInfo) => {
   // 第 2 层只在页面入口 dismissPopups() 处清扫，不在提交步骤上自动关弹窗
   await installPopupGuard(page);
 
+  /** 一段出错只记下来，后面的段照常跑；测试结束时仍判失败 */
+  const keepGoing = async (what: string, fn: () => Promise<void>) => {
+    try { await fn(); } catch (e) { failures.push(`${what}：${errorLine(e)}`); }
+  };
+
   let depositChannels: Channel[] = [];
   let withdrawMethods: Withdrawal[] = [];
   let wallets0 = { center: 0, locked: 0 };
@@ -405,41 +410,55 @@ test('存取款', async ({ page, browser }, testInfo) => {
   if (!verifyOnly) await test.step('S0 登录与准备', async () => {
     await loginH5(page);
     if (transferOnly) return;
-    wallets0 = await readWallets(page);
+    await keepGoing('S0 读余额', async () => void (wallets0 = await readWallets(page)));
+    const walletsRead = !failures.length;
 
-    if (!withdrawOnly) {
+    if (!withdrawOnly) await keepGoing('S1 读存款渠道', async () => {
       await openDeposit(page);
       const all: Channel[] = [];
       for (const tab of DEPOSIT_TABS) all.push(...(await readChannels(page, tab)));
       const eligible = all.filter((c) => c.min <= DEPOSIT_AMOUNT && DEPOSIT_AMOUNT <= c.max);
-      expect(eligible.length, '存款渠道中没有限额包含 100 的').toBeGreaterThanOrEqual(2);
-      depositChannels = pick(eligible, rand);
-    }
+      if (eligible.length < 2) testInfo.annotations.push({ type: eligible.length ? '存款渠道不足' : 'S1 BLOCKED', description: `限额包含 100 的存款渠道只有 ${eligible.length} 个` });
+      depositChannels = eligible.length < 2 ? eligible : pick(eligible, rand);
+    });
 
-    await gotoReady(page, 'zh/mine/withdrawal', () => page.getByRole('button', { name: '立即提现' }).first().waitFor({ timeout: 75_000 }));
-    const available: Withdrawal[] = [];
-    for (const method of withdrawOnly ?? WITHDRAWALS) {
-      if (await visibleTab(page, method)) available.push(method);
-      else testInfo.annotations.push({
-        type: withdrawOnly ? 'S2 BLOCKED' : '取款入口未显示',
-        description: `${method.name}提现未找到唯一可见入口`,
-      });
-    }
-    withdrawMethods = withdrawOnly ? available : pick(available, rand);
-    const left = (await page.locator('body').innerText()).match(/今日可提现次数\s*\n?\s*(\d+)\/(\d+)次/);
+    await keepGoing('S2 打开取款页', async () => {
+      await gotoReady(page, 'zh/mine/withdrawal', () => page.getByRole('button', { name: '立即提现' }).first().waitFor({ timeout: 75_000 }));
+      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {}); // 入口可能比按钮晚出现
+      const available: Withdrawal[] = [];
+      for (const method of withdrawOnly ?? WITHDRAWALS) {
+        if (await visibleTab(page, method)) available.push(method);
+        else testInfo.annotations.push({
+          type: withdrawOnly ? 'S2 BLOCKED' : '取款入口未显示',
+          description: `${method.name}提现未找到唯一可见入口`,
+        });
+      }
+      withdrawMethods = withdrawOnly || available.length < 2 ? available : pick(available, rand);
+      const left = (await page.locator('body').innerText()).match(/今日可提现次数\s*\n?\s*(\d+)\/(\d+)次/);
 
-    // CP0-1、CP0-2：不满足时取款段 BLOCKED，不算失败
-    if (!withdrawMethods.length) withdrawBlocked = '没有可用的指定提现方式';
-    else if (wallets0.center < WITHDRAW_AMOUNT * withdrawMethods.length) withdrawBlocked = '余额不足，请在后台给付款会员补余额';
-    else if (left && Number(left[1]) < withdrawMethods.length) withdrawBlocked = `今日可提现次数不足（剩 ${left[1]} 次）`;
+      // CP0-1、CP0-2：余额或次数不够时能取几笔取几笔，取不了的记 BLOCKED，不算失败
+      await checkpointShot(page, testInfo, 'CP0 取款页');
+      // 互转要求 90 天内有已完成的银行卡提现。没有又没抽到银行卡时，换掉最后一种，否则互转必然被挡
+      const bank = available.find((m) => m.name === '银行卡');
+      const needBank = !withdrawOnly && !!bank && !(await hasCompletedBankWithdraw(page, 15_000));
+      if (needBank && !withdrawMethods.includes(bank!)) withdrawMethods = [...withdrawMethods.slice(0, -1), bank!];
 
-    testInfo.annotations.push(
-      { type: '存款渠道', description: depositChannels.map((c) => `${c.tab}/${c.name}`).join('、') },
-      { type: '提现可用次数', description: left ? `${left[1]}/${left[2]}` : '页面未识别' },
-      { type: '取款方式', description: withdrawMethods.map((w) => w.name + '提现').join('、') },
-      { type: '初始余额', description: `中心钱包 ${wallets0.center.toFixed(2)}，锁定钱包 ${wallets0.locked.toFixed(2)}` },
-    );
-    await checkpointShot(page, testInfo, 'CP0 取款页');
+      if (!withdrawMethods.length) withdrawBlocked = '没有可用的提现方式';
+      else if (!walletsRead) withdrawBlocked = '没读到钱包余额，无法核对取款';
+      else if (!dryRun) {
+        const { run, skipped } = affordable(withdrawMethods, wallets0.center, left ? Number(left[1]) : Infinity, needBank);
+        withdrawMethods = run;
+        if (!run.length) withdrawBlocked = skipped;
+        else if (skipped) testInfo.annotations.push({ type: 'S2 BLOCKED', description: skipped });
+      }
+
+      testInfo.annotations.push(
+        { type: '存款渠道', description: depositChannels.map((c) => `${c.tab}/${c.name}`).join('、') },
+        { type: '提现可用次数', description: left ? `${left[1]}/${left[2]}` : '页面未识别' },
+        { type: '取款方式', description: withdrawMethods.map((w) => w.name + '提现').join('、') },
+        { type: '初始余额', description: walletsRead ? `中心钱包 ${wallets0.center.toFixed(2)}，锁定钱包 ${wallets0.locked.toFixed(2)}` : '没读到' },
+      );
+    });
   });
 
   if (!verifyOnly && !transferOnly && !withdrawOnly) await test.step('S1 存款', async () => {
@@ -589,9 +608,10 @@ test('存取款', async ({ page, browser }, testInfo) => {
     return (adminPage = admin);
   };
 
-  if (depositOrders.length + withdrawOrders.length > 0) {
+  // 后台登录或核对出错时，互转照常跑；提交过的订单可按订单号另外查
+  if (depositOrders.length + withdrawOrders.length > 0) await keepGoing('后台核对', async () => {
     const admin = await openAdmin();
-    if (depositOrders.length) await test.step('S3 后台核对存款订单', async () => {
+    if (depositOrders.length) await keepGoing('S3 后台核对存款', () => test.step('S3 后台核对存款订单', async () => {
       const frame = await adminFrame(admin, /^存款\(\d+\)$/, '收款方式');
       const headers = await adminHeaders(frame, '收款方式');
       testInfo.annotations.push({ type: '后台存款表头', description: headers.join(' | ') });
@@ -606,9 +626,9 @@ test('存取款', async ({ page, browser }, testInfo) => {
         testInfo.annotations.push({ type: `后台 ${o.label}`, description: cells.join(' | ').slice(0, 300) });
       }
       await checkpointShot(admin, testInfo, 'CP3 后台存款信息');
-    });
+    }));
 
-    if (withdrawOrders.length) await test.step('S4 后台核对取款订单', async () => {
+    if (withdrawOrders.length) await keepGoing('S4 后台核对取款', () => test.step('S4 后台核对取款订单', async () => {
       const frame = await adminFrame(admin, /^取款\(\d+\)$/, '取款方式');
       const headers = await adminHeaders(frame, '取款方式');
       testInfo.annotations.push({ type: '后台取款表头', description: headers.join(' | ') });
@@ -633,8 +653,8 @@ test('存取款', async ({ page, browser }, testInfo) => {
         });
       }
       await checkpointShot(admin, testInfo, 'CP4 后台取款信息');
-    });
-  }
+    }));
+  });
 
   // 放在后台核对之后：S4 要求提现单仍是「待审核」，而互转要求银行卡提现已完成
   if (!verifyOnly && !withdrawOnly) await test.step('S5 会员互转', async () => {
@@ -702,7 +722,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
     }
   });
 
-  if (transferOrders.length) {
+  if (transferOrders.length) await keepGoing('S6 后台核对互转', async () => {
     const admin = await openAdmin();
     await test.step('S6 后台核对互转订单', async () => {
       // 互转单在「取款」列表里（2026-12-12 测试人员录制）
@@ -723,7 +743,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       }
       await checkpointShot(admin, testInfo, 'CP6 后台互转信息');
     });
-  }
+  });
   await (adminPage as Page | null)?.context().close();
 
   testInfo.annotations.push(
@@ -732,5 +752,9 @@ test('存取款', async ({ page, browser }, testInfo) => {
   );
   const pops = popupLog(page).filter((e) => e.layer === 2);
   if (pops.length) testInfo.annotations.push({ type: '未登记弹窗（请登记到 _lib/popups.ts）', description: pops.map((e) => `${e.name} → ${e.action}`).join('；') });
+  // 给机器人转述：哪些没做、为什么
+  for (const a of testInfo.annotations) if (/BLOCKED|取款入口未显示|存款渠道不足/.test(a.type)) console.log(`[阻塞] ${a.type.replace(' BLOCKED', '')}：${a.description}`);
+  for (const f of failures) console.log(`[失败] ${f}`);
+  console.log(`[汇总] 已提交：存款 ${depositOrders.length} 笔，取款 ${withdrawOrders.length} 笔，互转 ${transferOrders.length} 笔`);
   expect(failures, '失败的笔').toEqual([]);
 });

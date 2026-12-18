@@ -1,6 +1,6 @@
 // 只使用本地 DOM，不读账号或访问环境。
 import { test, expect, type Page } from '@playwright/test';
-import { WITHDRAWALS, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText } from '../存取款/withdrawals';
+import { WITHDRAWALS, affordable, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText } from '../存取款/withdrawals';
 
 async function fixture(page: Page, modal = '', bound = true) {
   await page.setContent(`
@@ -21,6 +21,15 @@ test('四种入口可单独定向，数字人民币按本场景约定映射到�
   for (const raw of ['', '数字币,数字人民币', '虚拟币,未知', '虚拟币,']) expect(() => parseWithdrawOnly(raw)).toThrow();
   expect(parseWithdrawOnly(undefined)).toBeUndefined();
   expect(withdrawalFor('未知')).toBeUndefined();
+});
+
+test('余额或次数不够时能取几笔取几笔，互转需要时先保留银行卡', () => {
+  const [bank, alipay, crypto] = WITHDRAWALS;
+  expect(affordable([alipay, bank], 400, Infinity, false)).toEqual({ run: [alipay, bank], skipped: '' });
+  expect(affordable([alipay, bank], 399, 5, true)).toMatchObject({ run: [bank], skipped: expect.stringMatching(/余额不足.*支付宝/) });
+  expect(affordable([alipay, bank, crypto], 9999, 1, false)).toMatchObject({ run: [alipay], skipped: expect.stringMatching(/剩 1 次.*银行卡、虚拟币/) });
+  expect(affordable([bank], 199, 5, true).run).toEqual([]);
+  expect(affordable([bank], 9999, 0, true)).toMatchObject({ run: [], skipped: expect.stringContaining('剩 0 次') });
 });
 
 test('四种对账映射不以银行卡兜底', () => {
@@ -95,4 +104,12 @@ test('数字币地址加载延迟，必须等到正确收款区域再填金额',
   expect((await prepareWithdrawal(page, WITHDRAWALS[3], true)).preview).toBe(true);
   await expect(page.locator('#account')).toHaveText('数字币地址（1/5）');
   await expect(page.locator('#apply')).toHaveAttribute('data-count', '0');
+});
+
+test('银行卡收款区域标题为「提现银行」时也能识别，0 张卡时拦住', async ({ page }) => {
+  const html = (n: number) => `<button>银行卡提现</button><p>提现银行 (${n}/10)</p><p>工商银行 (1234)</p><input aria-label="请输入 200.00 ~ 49999.00"><button>立即提现</button>`;
+  await page.setContent(html(1));
+  expect(await prepareWithdrawal(page, WITHDRAWALS[0], true)).toEqual({ preview: true });
+  await page.setContent(html(0));
+  expect((await prepareWithdrawal(page, WITHDRAWALS[0], true)).blocked).toContain('未绑定');
 });

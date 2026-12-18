@@ -27,6 +27,14 @@ export function parseWithdrawOnly(raw: string | undefined): Withdrawal[] | undef
   return methods;
 }
 
+/** 余额或今日次数不够全部取款时，能取几笔取几笔。bank 为真时保留银行卡（互转需要它） */
+export function affordable(methods: Withdrawal[], center: number, left: number, bank: boolean): { run: Withdrawal[]; skipped: string } {
+  const n = Math.max(0, Math.min(methods.length, Math.floor(center / WITHDRAW_AMOUNT), left));
+  const order = bank ? [...methods].sort((a, b) => Number(b.name === '银行卡') - Number(a.name === '银行卡')) : methods;
+  const why = left < methods.length && left * WITHDRAW_AMOUNT <= center ? `今日可提现次数不足（剩 ${left} 次）` : '余额不足，请在后台给付款会员补余额';
+  return { run: order.slice(0, n), skipped: n < methods.length ? `${why}，没有执行：${order.slice(n).map((m) => m.name).join('、')}` : '' };
+}
+
 export async function visibleTab(page: Page, method: Withdrawal) {
   for (const name of method.tabs) {
     const tab = page.getByText(name, { exact: true }).filter({ visible: true });
@@ -51,7 +59,8 @@ export async function prepareWithdrawal(page: Page, method: Withdrawal, dryRun: 
   if (!target) return { blocked: '未找到唯一可见的提现入口' };
   await target.tab.click();
 
-  const account = method.name === '数字币' ? '数字币|数字人民币' : method.name;
+  // 银行卡的标题是「提现银行 (1/10)」，没有「卡」字（SIT 2026-12-18）
+  const account = { 银行卡: '银行卡|银行', 数字币: '数字币|数字人民币' }[method.name as string] ?? method.name;
   // 切换标签后金额框会沿用上一种方式。必须等目标收款区可见，不能只等共用按钮。
   const title = new RegExp(`^(?:提现)?(?:${account})(?:地址|账户|钱包)?\\s*[（(]\\s*(\\d+)\\s*/\\s*\\d+\\s*[）)]`);
   const accountArea = page.getByText(title).filter({ visible: true });
