@@ -91,6 +91,49 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(self.tool("save-account", "cash_user", data=OWEN, name="base.toml")[0], 1)
         self.assertFalse((self.dir / "owen.toml").exists())
 
+    def test_check_accounts_lists_what_is_missing_then_passes(self):
+        def check(env="test", scenario="存取款", **extra):
+            os.environ.update(extra)
+            try:
+                return self.tool("check-accounts", scenario, env=env)
+            finally:
+                for key in extra:
+                    del os.environ[key]
+        code, out = check()
+        self.assertEqual(code, 1, out)
+        for text in ("付款会员：缺 用户名、登录密码、支付密码", "收款会员：缺 用户名", "后台账号：缺 用户名、登录密码",
+                     "/qa 存账号 SIT 会员 <用户名> 密码 <登录密码> 支付密码 <支付密码> 令牌密钥 <令牌密钥>", "/qa 存账号 SIT 收款会员 <用户名>"):
+            self.assertIn(text, out)
+        self.assertFalse((self.dir / "owen.toml").exists())
+        self.assertIn("UAT 必填", check(env="uat")[1])
+        self.assertNotIn("付款会员", check(scenario="注册到完善个人资料")[1])
+        self.assertEqual(check(scenario="不存在")[0], 2)
+        self.assertIn("- 会员：缺 用户名、登录密码", check(scenario="体育单关串关与资金对账")[1].splitlines())
+
+        member = {**OWEN, "username": "automock1", "pay_password": "000000"}
+        self.tool("save-account", "automock1", data=member, env="test")
+        self.tool("save-account", "admin", data={"username": "mock_admin", "password": "x"}, env="test")
+        self.assertIn("可选：automock1", check()[1])
+        self.assertEqual(self.tool("save-account", "cash_user", "--from", "automock1", env="test")[0], 0)
+        for bad in ("nobody", "mock_admin"):
+            self.assertEqual(self.tool("save-account", "cash_user", "--from", bad, env="test")[0], 1)
+        self.assertEqual(self.tool("save-account", "user", data={"username": "automock1"}, env="test")[0], 0)
+        self.assertIn("不能和付款会员是同一个", check()[1])
+        self.assertEqual(self.tool("save-account", "user", data={"username": "autopayee"}, env="test")[0], 0)
+        code, out = check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("付款会员 automock1，收款会员 autopayee，后台账号 mock_admin", out)
+        for secret in (OWEN["password"], "JBSWY3DPEHPK3PXP", "000000"):
+            self.assertNotIn(secret, out)
+        self.assertEqual(check(SCENARIO_PAYER="nobody")[0], 1)
+        self.assertEqual(check(SCENARIO_PAYER="automock1", SCENARIO_PAYEE="other1")[0], 0)
+
+    def test_payee_change_drops_old_password(self):
+        self.tool("save-account", "user", data={**OWEN, "username": "old_payee"}, env="test")
+        self.tool("save-account", "user", data={"username": "new_payee"}, env="test")
+        saved = tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))["test"]["accounts"]["user"]
+        self.assertEqual(saved, {"username": "new_payee"})
+
     def test_unsupported_table_style_leaves_file_untouched(self):
         text = '[uat]\naccounts = { cash_user = { username = "old" } }\n'
         (self.dir / "owen.toml").write_text(text, encoding="utf-8")

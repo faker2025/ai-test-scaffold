@@ -1,22 +1,24 @@
 // 场景回归脚本：存取款（含会员互转，由 scenarios/存取款/scenario.md 生成，修改场景后同步更新本文件）
 //
-// 运行（会真实生成存款、取款、互转订单，只在测试环境、只用 cash_user，互转给 user）：
+// 运行（会真实生成存款、取款、互转订单，只在测试环境）：付款会员默认 cash_user，互转默认给 user
 //   python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/存取款" --project=h5
 // 只读预演（不提交任何存款 / 取款，不登录后台）：设置 SCENARIO_DRY_RUN=1。
 //   存取款走到「立即充值」「立即提现」前、互转走到支付密码弹层即停（不输密码），用来提前检查定位。
-// 互转前置：cash_user 必须有一笔已完成的银行卡提现。没有时，等测试人员在后台通过本次的银行卡提现（最多 10 分钟），脚本自己不审核。
+// 互转前置：付款会员必须有一笔已完成的银行卡提现。没有时，等测试人员在后台通过本次的银行卡提现（最多 10 分钟），脚本自己不审核。
 // 只跑互转（跳过存款、取款，可与预演同用）：设置 SCENARIO_TRANSFER_ONLY=1。
 // 定向提现：SCENARIO_WITHDRAW_ONLY=虚拟币,数字人民币 只走 S0、S2、S4。首次先配合 SCENARIO_DRY_RUN=1 预演。
+// 自己指定会员：SCENARIO_PAYER=<已保存的付款会员> SCENARIO_PAYEE=<收款会员用户名>。查单时也要带上相同的会员。
 // 复现某次的随机渠道：设置 SCENARIO_SEED=<执行记录里的 seed>
 //
 // 只读 TESTENV_* 变量，不写明文；后台只查询，不点任何审核 / 冲正 / 锁定按钮。
 import { expect, type Page, type Frame, type Browser, type Locator } from '@playwright/test';
 import { test } from '../_lib/browser';
-import { env, checkpointShot, totp } from '../_lib/testenv';
+import { env, checkpointShot, totpFromSecret } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import * as fs from 'node:fs';
 import { loginAdmin, DEFAULT_ADMIN_STORAGE } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
+import { resolveMembers, type Members } from './members';
 import { WITHDRAWALS, WITHDRAW_AMOUNT, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText, type Withdrawal } from './withdrawals';
 
 const DEPOSIT_AMOUNT = 100;
@@ -56,6 +58,7 @@ function pick<T>(items: T[], rand: () => number, min = 2, max = 3): T[] {
 }
 
 // ---------- 公共 ----------
+let members: Members; // 每次运行前由 resolveMembers 确定
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
 
 /** 登录时的「身份验证」：选微软安全令牌，按配置的密钥现算动态码；只提交一次，不重试，避免触发锁定 */
@@ -63,7 +66,7 @@ async function verifyByToken(page: Page, form: Locator): Promise<void> {
   await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
   const code = page.getByRole('textbox', { name: '请输入验证码' }).last();
   await code.waitFor({ timeout: 30_000 });
-  await code.fill(await totp('TESTENV_ACCOUNTS_CASH_USER_TOTP_SECRET'));
+  await code.fill(await totpFromSecret(members.secret('TOTP_SECRET')));
   await page.getByRole('button', { name: /^(提交|验证并继续|确认|下一步)$/ }).last().click();
   try {
     await expect(form).toBeHidden({ timeout: 120_000 });
@@ -75,8 +78,8 @@ async function verifyByToken(page: Page, form: Locator): Promise<void> {
 
 async function loginH5(page: Page): Promise<void> {
   await openHomeAuth(page, base() + 'zh/', '登录');
-  await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'));
-  await page.getByRole('textbox', { name: '请输入密码', exact: true }).fill(env('TESTENV_ACCOUNTS_CASH_USER_PASSWORD'));
+  await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(members.payer);
+  await page.getByRole('textbox', { name: '请输入密码', exact: true }).fill(members.secret('PASSWORD'));
   await page.getByRole('button', { name: '登录', exact: true }).nth(1).click();
   // 等登录表单关闭再继续；固定等 2 秒后跳页会打断还没完成的登录（2026-12-10 预演实测）
   const form = page.getByRole('textbox', { name: '请输入用户名', exact: true });
@@ -86,7 +89,7 @@ async function loginH5(page: Page): Promise<void> {
     const verify = page.getByRole('button', { name: '验证并继续', exact: true });
     await expect.poll(async () => (await verify.isVisible()) || !(await form.isVisible()), { timeout: 120_000 }).toBe(true);
     if (await verify.isVisible()) {
-      await page.getByPlaceholder('请输入支付密码').fill(env('TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD'));
+      await page.getByPlaceholder('请输入支付密码').fill(members.secret('PAY_PASSWORD'));
       await verify.click();
       await expect(verify, '登录时的支付密码验证未通过').toBeHidden({ timeout: 120_000 });
     }
@@ -326,7 +329,13 @@ async function newAdminPage(browser: Browser): Promise<Page> {
 // ---------- 场景 ----------
 // 后台同账号重复登录会互相挤掉，先登记占用再打开页面
 let release: (() => void) | undefined;
-test.beforeEach(async () => { release = await lockRun([env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'), env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]); });
+test.beforeEach(async () => {
+  const e = process.env, orders = e.SCENARIO_ORDERS;
+  // 缺收款会员时在登录前就停，不等存取款都提交了才发现
+  members = resolveMembers(e, orders ? /(^|,)\s*T:/.test(orders) : !e.SCENARIO_VERIFY_ONLY && e.SCENARIO_WITHDRAW_ONLY === undefined);
+  console.log(`[账号] 付款会员 ${members.payer}，收款会员 ${members.payee ?? '无'}`);
+  release = await lockRun([members.payer, env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]);
+});
 test.afterEach(() => release?.());
 
 test('存取款', async ({ page, browser }, testInfo) => {
@@ -421,7 +430,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
 
     // CP0-1、CP0-2：不满足时取款段 BLOCKED，不算失败
     if (!withdrawMethods.length) withdrawBlocked = '没有可用的指定提现方式';
-    else if (wallets0.center < WITHDRAW_AMOUNT * withdrawMethods.length) withdrawBlocked = '余额不足，请在后台给 cash_user 补余额';
+    else if (wallets0.center < WITHDRAW_AMOUNT * withdrawMethods.length) withdrawBlocked = '余额不足，请在后台给付款会员补余额';
     else if (left && Number(left[1]) < withdrawMethods.length) withdrawBlocked = `今日可提现次数不足（剩 ${left[1]} 次）`;
 
     testInfo.annotations.push(
@@ -520,7 +529,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const pay = result.pay;
         if (!pay || dryRun) throw new Error('没有确认支付金额，停止提现');
         const submittedAt = Date.now();
-        await pay.getByRole('textbox').fill(env('TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD'));
+        await pay.getByRole('textbox').fill(members.secret('PAY_PASSWORD'));
         // CP2-0 提现提交通知是瞬时提示，没捕获到不代表提交失败，记「不稳定」后继续查订单
         // （2026-12-12 实跑：两笔都已提交，页面直接跳到提现详情，10 秒内没有通知）
         const notice = page.getByText(`提现¥${WITHDRAW_AMOUNT}.0申请已提交，请等待审核处理～`);
@@ -591,7 +600,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const { total, cells } = await adminRow(frame, o.orderId);
         expect.soft(total, `CP3-1 ${o.label}`).toBe('共1页1条');
         expect.soft(cells[col('订单号')], `CP3-2 ${o.label}`).toBe(o.orderId.slice(-9));
-        expect.soft(cells[col('登录名-姓名-等级')], `CP3-3 ${o.label} 登录名`).toMatch(new RegExp(`^${env('TESTENV_ACCOUNTS_CASH_USER_USERNAME')}-`));
+        expect.soft(cells[col('登录名-姓名-等级')], `CP3-3 ${o.label} 登录名`).toMatch(new RegExp(`^${members.payer}-`));
         expect.soft(money(cells[col('存款金额')]), `CP3-3 ${o.label} 金额`).toBe(money(o.amount)); // 后台显示 $100.00（2026-12-10 实测），只比数字
         if (o.method) expect.soft(cells[col('收款方式')], `CP3-3 ${o.label} 收款方式`).toBe(o.method);
         testInfo.annotations.push({ type: `后台 ${o.label}`, description: cells.join(' | ').slice(0, 300) });
@@ -608,7 +617,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const { total, cells } = await adminRow(frame, o.orderId);
         expect.soft(total, `CP4-1 ${o.label}`).toBe('共1页1条');
         expect.soft(cells[col('订单号')], `CP4-2 ${o.label}`).toBe(o.orderId.slice(-9));
-        expect.soft(cells[col('登录名-姓名-等级')].replace(/\s/g, ''), `CP4-3 ${o.label} 登录名`).toMatch(new RegExp(`^${env('TESTENV_ACCOUNTS_CASH_USER_USERNAME')}-`));
+        expect.soft(cells[col('登录名-姓名-等级')].replace(/\s/g, ''), `CP4-3 ${o.label} 登录名`).toMatch(new RegExp(`^${members.payer}-`));
         const amount = money(cells[col('取款金额')]);
         expect.soft(amount, `CP4-3 ${o.label} 有效金额`).not.toBe('无金额');
         expect.soft(amount, `CP4-3 ${o.label} 金额`).toBe(money(o.amount));
@@ -630,7 +639,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
   // 放在后台核对之后：S4 要求提现单仍是「待审核」，而互转要求银行卡提现已完成
   if (!verifyOnly && !withdrawOnly) await test.step('S5 会员互转', async () => {
     const label = 'T1 会员互转';
-    const payee = env('TESTENV_ACCOUNTS_USER_USERNAME');
+    const payee = members.payee!; // beforeEach 已检查
     const blocked = (reason: string) => testInfo.annotations.push({ type: 'S5 BLOCKED', description: reason });
     try {
       // CP5-0 前置
@@ -641,9 +650,9 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const deadline = Date.now() + 10 * 60_000;
         while (!ready && Date.now() < deadline) ready = await hasCompletedBankWithdraw(page, 15_000); // 状态不会自己更新，重新打开页面才能看到审核结果
       }
-      if (!ready) return void blocked('cash_user 近 90 天没有已完成的银行卡提现，不能互转；请先提现并在后台审核通过');
+      if (!ready) return void blocked('付款会员近 90 天没有已完成的银行卡提现，不能互转；请先提现并在后台审核通过');
       const before = await readWallets(page);
-      if (before.center < TRANSFER_AMOUNT) return void blocked('余额不足，请在后台给 cash_user 补余额');
+      if (before.center < TRANSFER_AMOUNT) return void blocked('余额不足，请在后台给付款会员补余额');
 
       const to = page.getByRole('textbox', { name: '请输入转入账号' });
       // 余额没加载完就点「提交」，页面没有任何反应（2026-12-12 实跑失败，随后复现）
@@ -667,7 +676,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       }
       const submittedAt = Date.now();
       console.log(`[提交] ${label}：开始输入支付密码，之后中断须先查交易记录，不要直接重跑`);
-      await pay.getByRole('textbox').fill(env('TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD'));
+      await pay.getByRole('textbox').fill(members.secret('PAY_PASSWORD'));
       await expect(pay, `${label} 支付密码弹层未关闭`).toBeHidden({ timeout: 120_000 });
 
       const order = await latestRecord(page, 'transfer', label, 0, submittedAt);
@@ -704,10 +713,10 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const { total, cells } = await adminRow(frame, o.orderId);
         expect.soft(total, `CP6-1 ${o.label}`).toBe('共1页1条');
         expect.soft(cells[col('订单号')], `CP6-2 ${o.label}`).toBe(o.orderId.slice(-9));
-        expect.soft(cells[col('登录名-姓名-等级')].replace(/\s/g, ''), `CP6-3 ${o.label} 登录名`).toMatch(new RegExp(`^${env('TESTENV_ACCOUNTS_CASH_USER_USERNAME')}-`));
+        expect.soft(cells[col('登录名-姓名-等级')].replace(/\s/g, ''), `CP6-3 ${o.label} 登录名`).toMatch(new RegExp(`^${members.payer}-`));
         expect.soft(money(cells[col('取款金额')]), `CP6-3 ${o.label} 金额`).toBe(money(o.amount));
         expect.soft(cells[col('取款方式')], `CP6-3 ${o.label} 取款方式`).toBe('会员互转');
-        expect.soft(cells[col('取款信息')], `CP6-3 ${o.label} 收款会员`).toBe(`转给会员:${env('TESTENV_ACCOUNTS_USER_USERNAME')}`);
+        expect.soft(cells[col('取款信息')], `CP6-3 ${o.label} 收款会员`).toBe(`转给会员:${members.payee}`);
         // 状态只记录不断言（答复 #7）
         testInfo.annotations.push({ type: `状态 ${o.label}`, description: `前台「${o.status || '未读'}」/ 后台「${cells[col('状态')]}」` });
         testInfo.annotations.push({ type: `后台 ${o.label}`, description: cells.join(' | ').slice(0, 300) });

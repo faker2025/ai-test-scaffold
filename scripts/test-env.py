@@ -8,6 +8,8 @@
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
   python scripts/test-env.py save-admin-session   # 打开后台登录页（预填账号密码），手动输入验证码登录后自动保存登录态到 .playwright-mcp/storage/，供场景脚本复用
   python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password、totp_secret，可选 pay_password；非 uat 环境可省略 totp_secret），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
+  python scripts/test-env.py save-account cash_user --from <用户名>  # 把文件里已保存的会员设为默认付款会员，不用再输密码；账号键 user（收款会员）只需要 username
+  python scripts/test-env.py check-accounts <场景名>  # 执行前检查账号是否配齐；缺少时列出缺哪些、怎么配（给 /qa 直接转述，不含密码）
   python scripts/test-env.py totp <账号键>        # 按 accounts.<账号键>.totp_secret 输出当前 6 位 2FA 动态码（只输出动态码）
   python scripts/test-env.py totp --stdin          # 从标准输入读临时密钥（Base32 或 otpauth:// 链接），用于注册时刚绑定的 2FA；不需要 test-env.toml
 
@@ -450,11 +452,12 @@ ACCOUNT_FIELDS = ("username", "password", "totp_secret", "pay_password")
 
 
 def set_account(text: str, env_name: str, role: str, fields: dict[str, str]) -> str:
-    """改写 [<环境>.accounts.<账号键>] 一张表，保留其他内容和注释。换用户名时清掉旧账号的支付密码和令牌密钥。
+    """改写 [<环境>.accounts.<账号键>] 一张表，保留其他内容和注释。换用户名时清掉旧账号的密码、支付密码和令牌密钥。
     改完重新解析并与预期逐项比对，不一致就报错，不产出内容。"""
     expected = tomllib.loads(text)
     account = expected[env_name].setdefault("accounts", {}).setdefault(role, {})
     if account.get("username") != fields["username"]:
+        account.pop("password", None)
         account.pop("pay_password", None)
         account.pop("totp_secret", None)
     account.update(fields)
@@ -479,19 +482,122 @@ def set_account(text: str, env_name: str, role: str, fields: dict[str, str]) -> 
     return result
 
 
+def account_source() -> tuple[Path, Path]:
+    """(个人账号文件, 实际读取的文件)。个人文件还没有时读同目录 base.toml。"""
+    explicit = os.environ.get(ENV_FILE_VAR, "").strip()
+    path = Path(explicit).expanduser() if explicit else Path.cwd() / "test-env.toml"
+    source = path if path.is_file() else path.with_name("base.toml")
+    if not source.is_file():
+        raise TestEnvError(f"{path.name} 不存在，同目录也没有 base.toml 可复制")
+    return path, source
+
+
+def saved_member(env: dict, username: str) -> dict:
+    """按用户名找已保存的会员（不含后台账号），没有时返回空。"""
+    for role, acc in (env.get("accounts") or {}).items():
+        if role != "admin" and isinstance(acc, dict) and acc.get("username") == username and acc.get("password"):
+            return acc
+    return {}
+
+
+# 场景要用的账号：(账号键, 名称, 必填字段)
+PAYER, PAYEE, ADMIN = "cash_user", "user", "admin"
+BETTOR = (PAYER, "会员", ("username", "password"))  # 支付密码只在登录被要求验证时才用到，不强制
+BACKEND = (ADMIN, "后台账号", ("username", "password"))
+SCENARIO_ACCOUNTS = {
+    "存取款": ((PAYER, "付款会员", ("username", "password", "pay_password")), (PAYEE, "收款会员", ("username",)), BACKEND),
+    "注册到完善个人资料": (BACKEND,),
+    "娱乐场馆游戏投注与资金对账": (BETTOR, BACKEND),
+    "体育单关串关与资金对账": (BETTOR, BACKEND),
+}
+FIELD_NAMES = {"username": "用户名", "password": "登录密码", "pay_password": "支付密码", "totp_secret": "令牌密钥"}
+
+
+def cmd_check_accounts(args: list[str]) -> int:
+    """SCENARIO_PAYER、SCENARIO_PAYEE、SCENARIO_WITHDRAW_ONLY 与存取款脚本含义相同。"""
+    if len(args) != 1 or args[0] not in SCENARIO_ACCOUNTS:
+        print("[FAIL] 用法：python scripts/test-env.py check-accounts <场景名>，场景名为 " + "、".join(SCENARIO_ACCOUNTS))
+        return 2
+    scenario = args[0]
+    name, env = load_env(account_source()[1])
+    label = {"uat": "UAT", "test": "SIT"}.get(name, name)
+    accounts = {k: v for k, v in (env.get("accounts") or {}).items() if isinstance(v, dict)}
+    payer = os.environ.get("SCENARIO_PAYER") if scenario == "存取款" else None
+    payee = os.environ.get("SCENARIO_PAYEE") if scenario == "存取款" else None
+    found, problems, commands = [], [], []
+    for role, title, fields in SCENARIO_ACCOUNTS[scenario]:
+        if role == PAYEE and "SCENARIO_WITHDRAW_ONLY" in os.environ:
+            continue
+        acc = accounts.get(role, {})
+        if role == PAYER and payer is not None:
+            acc = saved_member(env, payer)
+        elif role == PAYEE and payee is not None:
+            acc = {"username": payee}
+        if name == "uat" and "password" in fields:
+            fields = (*fields, "totp_secret")
+        missing = [f for f in fields if not acc.get(f)]
+        found.append((title, acc.get("username", "")))
+        if not missing:
+            continue
+        problems.append(f"{title}：缺 {'、'.join(FIELD_NAMES[f] for f in missing)}")
+        # 命令里总给全部字段：存账号是整条重写，只发缺的那项存不进去
+        kind = {PAYER: "会员", PAYEE: "收款会员", ADMIN: "后台"}[role]
+        if role == PAYER and payer is not None:
+            kind = "备用会员"
+        parts = [f"/qa 存账号 {label} {kind} <用户名>"]
+        if "password" in fields:
+            parts.append("密码 <登录密码>")
+        if role == PAYER:
+            parts.append("支付密码 <支付密码>")
+        if "password" in fields:
+            parts.append("令牌密钥 <令牌密钥>")
+        commands.append((title, " ".join(parts)))
+    names = dict(found)
+    same = names.get("收款会员") and names["收款会员"].lower() == names.get("付款会员", "").lower()
+    if same:
+        problems.append("收款会员：不能和付款会员是同一个")
+        commands.append(("收款会员", f"/qa 存账号 {label} 收款会员 <用户名>"))
+    if not problems:
+        print(f"[OK] {label} {scenario} 的账号已配齐：" + "，".join(f"{t} {u}" for t, u in found))
+    else:
+        print(f"[FAIL] {label} 还没有配齐「{scenario}」的账号，未执行。\n\n缺少：")
+        print("\n".join(f"- {p}" for p in problems))
+        print("\n配置方法：私聊机器人，逐条发送下面的消息，把 <…> 换成真实内容：")
+        print("\n".join(f"- {t}：{c}" for t, c in commands))
+        members = [a["username"] for k, a in accounts.items() if k not in (PAYER, ADMIN)
+                   and a.get("username") and a.get("password") and a.get("pay_password") and (name != "uat" or a.get("totp_secret"))]
+        if members and payer is None and any(p.startswith(("付款会员", "会员")) for p in problems):
+            print(f"- 付款会员也可以用已保存的账号，不用再发密码：/qa 设付款会员 {label} <用户名>（可选：{'、'.join(members)}）")
+        if any("令牌密钥" in c for _t, c in commands):
+            print("\n令牌密钥是绑定微软安全令牌时显示的那串字母数字，不是 6 位动态码。"
+                  + ("UAT 必填。" if name == "uat" else "账号没有绑定令牌时，去掉「令牌密钥」这一项。"))
+            print("只在私聊里发送，收到「已保存」后删除带密码的消息。")
+        print(f"这次检查的是 {label}，其他环境要单独配置。全部存好后，重新发送原来的 /qa 消息。")
+    if scenario == "存取款":
+        print("\n另外请确认：付款会员已绑定收款方式，余额建议 1000 以上并满足提款流水；互转还要求 90 天内有一笔已完成的银行卡提现。")
+    return 1 if problems else 0
+
+
 def cmd_save_account(args: list[str]) -> int:
     """密码只走标准输入，不放命令行参数，避免出现在进程列表里。"""
-    if len(args) != 1 or not re.fullmatch(r"[a-z][a-z0-9_]*", args[0]):
-        print("[FAIL] 用法：python scripts/test-env.py save-account <账号键>，标准输入为 JSON")
+    copy = len(args) == 3 and args[0] == PAYER and args[1] == "--from"
+    if not copy and (len(args) != 1 or not re.fullmatch(r"[a-z][a-z0-9_]*", args[0])):
+        print("[FAIL] 用法：python scripts/test-env.py save-account <账号键>，标准输入为 JSON；或 save-account cash_user --from <已保存的用户名>")
         return 2
     role = args[0]
     try:
-        fields = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        if copy:
+            acc = saved_member(load_env(account_source()[1])[1], args[2])
+            if not acc:
+                raise TestEnvError(f"没有保存过会员 {args[2]}，请先存账号")
+            fields = {k: acc[k] for k in ACCOUNT_FIELDS if k in acc}
+        else:
+            fields = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     except ValueError:
         raise TestEnvError("标准输入不是有效的 UTF-8 JSON") from None
     if not isinstance(fields, dict) or set(fields) - set(ACCOUNT_FIELDS):
         raise TestEnvError("只接受这些字段：" + "、".join(ACCOUNT_FIELDS))
-    for key in ("username", "password"):
+    for key in ("username",) if role == PAYEE else ("username", "password"):
         if key not in fields:
             raise TestEnvError(f"缺少 {key}")
     for key, value in fields.items():
@@ -504,15 +610,11 @@ def cmd_save_account(args: list[str]) -> int:
     except ValueError:
         raise TestEnvError("totp_secret 不是有效的 Base32 密钥或 otpauth 链接（只含字母 A-Z 和数字 2-7，不是 6 位动态码）") from None
 
-    explicit = os.environ.get(ENV_FILE_VAR, "").strip()
-    path = Path(explicit).expanduser() if explicit else Path.cwd() / "test-env.toml"
+    path, source = account_source()
     if path.name == "base.toml":
         raise TestEnvError("base.toml 是团队公共模板，不能存个人账号")
-    source = path if path.is_file() else path.with_name("base.toml")
-    if not source.is_file():
-        raise TestEnvError(f"{path.name} 不存在，同目录也没有 base.toml 可复制")
     env_name, _env = load_env(source)  # 同时拒绝生产环境
-    if env_name == "uat" and "totp_secret" not in fields:
+    if env_name == "uat" and "totp_secret" not in fields and role != PAYEE:
         raise TestEnvError("缺少 totp_secret，UAT 账号必须提供")
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
@@ -532,7 +634,7 @@ def cmd_save_account(args: list[str]) -> int:
 def main(argv: list[str]) -> int:
     commands = {"show": cmd_show, "check": cmd_check, "playwright-secrets": cmd_playwright_secrets}
     sub = {"run": cmd_run, "totp": cmd_totp, "mcp-refresh": cmd_mcp_refresh, "save-admin-session": cmd_save_admin_session,
-           "save-account": cmd_save_account}
+           "save-account": cmd_save_account, "check-accounts": cmd_check_accounts}
     if argv and argv[0] in sub:
         try:
             return sub[argv[0]](argv[1:])

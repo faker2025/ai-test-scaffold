@@ -113,6 +113,8 @@ python scripts/test-env.py playwright-secrets
 
 `account.json` 为 `{"username": "…", "password": "…", "totp_secret": "…", "pay_password": "…"}`，`pay_password` 可省略，非 UAT 环境登录不需要令牌时 `totp_secret` 也可省略。后台账号把 `cash_user` 换成 `admin`。也可以直接手动编辑自己的账号文件。`base.toml` 之后的改动不会同步到已有的个人文件。
 
+执行前用 `python scripts/test-env.py check-accounts <场景名>` 检查账号是否配齐，缺少时会列出缺哪些、怎么配。
+
 所有人的 `ledger_dir` 必须相同，轮次号共用，别人用过的编号会被拒绝。未核轮次只拦同一会员，不影响其他人。
 
 Playwright MCP 的 `mcp-refresh` 会停掉本机所有旧的 Playwright MCP 进程，多人共用机器时跑脚本改用 `playwright-secrets`。由 AI 操作浏览器执行用例时，仍须一个人跑完再换下一个。
