@@ -39,3 +39,23 @@ export function pickCode(kind: 'email' | 'sms', headers: string[], rows: string[
   }
   return { why: `有 ${recent.length} 条本次记录，但内容里没认出验证码` };
 }
+
+const states: [string, RegExp][] = [
+  ['S3', /支付密码\s*(尚未绑定|已完成)/], ['S4', /微软安全令牌\s*(尚未绑定|已完成)/], ['S9', /安全邮箱\s*(尚未绑定|已完成)/],
+  ['S5', /银行卡\s*\((\d+)\/\d+\)/], ['S6', /虚拟币\s*\((\d+)\/\d+\)/], ['S7', /数字货币\s*\((\d+)\/\d+\)/], ['S8', /支付宝\s*\((\d+)\/\d+\)/],
+];
+
+/** 从安全中心的文字认出各段是否已绑定。有一项认不出就报错，不当成未绑定 */
+export function boundStates(text: string): Record<string, boolean> {
+  return Object.fromEntries(states.map(([id, re]) => {
+    const v = text.match(re)?.[1];
+    if (v === undefined) throw Error(`安全中心没认出 ${id} 的绑定状态，未提交任何绑定`);
+    return [id, v !== '尚未绑定' && v !== '0'];
+  }));
+}
+
+/** 个人资料页「姓名」是否已填。还没加载出来时返回 undefined */
+export function nameBound(text: string): boolean | undefined {
+  const v = text.match(/姓名\s*(\S+)/)?.[1];
+  return v?.startsWith('完善信息') ? false : v?.includes('*') ? true : undefined;
+}

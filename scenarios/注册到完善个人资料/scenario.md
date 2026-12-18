@@ -36,16 +36,20 @@
 | alipayAccount | 同 `{email}`（必须邮箱形式，手机号形式会被拒绝） | auto1234ab@example.com | 产品答复 #14 |
 | emailCode | 运行时从后台查询（段 B），4 位数字 | — | 见段 B |
 
-## 用已有账号续做
+## 给已有账号补绑资料
 
-后面的段失败时，不用重新注册。用脚本保存的账号只补跑指定的段：
+不注册新账号，登录已保存的会员，先读安全中心和个人资料的状态，只补未绑定的项，已绑定的记 `SKIP`：
 
 ```bash
-SCENARIO_ACCOUNT=<用户名> SCENARIO_ONLY=S9 AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
 ```
 
-- 可补跑 S2、S5～S9，多段用英文逗号分隔。先登录该账号，其余段记 `SKIP`。
-- 只支持本场景注册并保存的账号（用户名以 `auto` 或 `uat` 开头）。2026-12-18 之前注册的账号没有保存 2FA 密钥，不能续做。
+- 用户名不限格式，但须先存进本人的账号文件。后台账号和只存了用户名的收款会员不能补绑。
+- 只补某几段时加 `SCENARIO_ONLY=S9,S5`，可选 S2～S9。缺前置项时停止，例如 S5 需要 S2、S3、S4。
+- 已设置支付密码或已绑令牌的会员，须存有对应的支付密码和令牌密钥。没设置过支付密码的，使用账号文件里的 `pay_password`，没有则用 `new_user` 的。
+- 新设置的支付密码和令牌密钥在提交前写入账号文件，写入失败时不提交。
+- 填入的都是测试资料。**真实姓名提交后不可修改**，不要用在有真实资料用途的会员上。
+- 状态认不出时停止，不当成未绑定。
 - 保存后本机的 `secrets.env` 会过期，使用 Playwright MCP 或投注场景前先运行 `python scripts/test-env.py playwright-secrets`。
 
 ## 段落总览

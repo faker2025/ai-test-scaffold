@@ -128,6 +128,18 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(check(SCENARIO_PAYER="nobody")[0], 1)
         self.assertEqual(check(SCENARIO_PAYER="automock1", SCENARIO_PAYEE="other1")[0], 0)
 
+    def test_member_without_token_can_be_saved_for_binding(self):
+        plain = {"username": "9randomName", "password": "x"}
+        check = lambda: self.tool("check-accounts", "注册到完善个人资料")
+        self.tool("save-account", "admin", data=OWEN)
+        os.environ["SCENARIO_ACCOUNT"] = "9randomName"
+        self.addCleanup(os.environ.pop, "SCENARIO_ACCOUNT", None)
+        self.assertIn("/qa 存账号 UAT 备用会员 9randomName", check()[1])
+        self.assertEqual(self.tool("save-account", "m_9randomname", data=plain)[0], 1)
+        self.assertEqual(self.tool("save-account", "m_9randomname", "--no-totp", data=plain)[0], 0)
+        self.assertEqual(self.read()["m_9randomname"], plain)
+        self.assertEqual(check()[0], 0)
+
     def test_payee_change_drops_old_password(self):
         self.tool("save-account", "user", data={**OWEN, "username": "old_payee"}, env="test")
         self.tool("save-account", "user", data={"username": "new_payee"}, env="test")
