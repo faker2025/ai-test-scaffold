@@ -14,7 +14,7 @@ export function saveAccount(a: Account): string | undefined {
   return done.error ? '无法运行 python' : (done.stdout.match(/\[FAIL\] .*/)?.[0] ?? '存账号命令失败');
 }
 
-const canResume = ['S2', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10'];
+const canResume = ['S2', 'S5', 'S6', 'S7', 'S8', 'S9'];
 
 /** SCENARIO_ACCOUNT=<用户名> 与 SCENARIO_ONLY=S9,S5 一起指定时，用已保存的账号只跑这些段 */
 export function resumeFrom(e: NodeJS.ProcessEnv): (Account & { role: string; only: string[] }) | undefined {

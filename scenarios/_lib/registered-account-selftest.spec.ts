@@ -32,7 +32,7 @@ test('续做只接受已保存的本场景账号和可补跑的段', () => {
   expect(resumeFrom({})).toBeUndefined();
   expect(resumeFrom(e)).toEqual({ ...mock, role: 'AUTOMOCK12345', only: ['S9', 'S5'] });
   for (const bad of [{ SCENARIO_ONLY: undefined }, { SCENARIO_ACCOUNT: undefined }, { SCENARIO_ACCOUNT: 'cash_user' },
-    { SCENARIO_ONLY: 'S1' }, { SCENARIO_ONLY: 'S4' }, { SCENARIO_ONLY: 'S9,S9' }, { SCENARIO_ONLY: '' }, { [p + 'TOTP_SECRET']: undefined }]) {
+    { SCENARIO_ONLY: 'S1' }, { SCENARIO_ONLY: 'S4' }, { SCENARIO_ONLY: 'S10' }, { SCENARIO_ONLY: 'S9,S9' }, { SCENARIO_ONLY: '' }, { [p + 'TOTP_SECRET']: undefined }]) {
     expect(() => resumeFrom({ ...e, ...bad }), JSON.stringify(Object.keys(bad))).toThrow();
   }
 });

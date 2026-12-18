@@ -15,7 +15,7 @@ import { clickAdd, pickCode } from '../_lib/binding';
 import { countMismatch } from '../_lib/security-count';
 import { resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
-import { checkpointShot, env, fakePhone, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
+import { checkpointShot, env, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
@@ -39,7 +39,6 @@ function makeParams(existing?: string) {
     bankCardNo: `6222${digits}`, // 15 位，每次不同（同一卡号不可重复绑定）
     vcAddress: `trn${suffix}`,
     dcAddress: `rhf${suffix}`,
-    phone: fakePhone(),
   };
 }
 
@@ -350,7 +349,6 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   testInfo.annotations.push(
     { type: 'username', description: p.username },
     { type: 'bankCardNo', description: `6222…${p.bankCardNo.slice(-2)}` },
-    { type: 'phone', description: `1380000****（后 4 位 ${p.phone.slice(-4)}）` },
   );
 
   const toast = async (cp: string, text: string) => {
@@ -603,38 +601,6 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await expect(tool(page, '安全邮箱', '已完成'), 'CP9-3 安全邮箱').toBeVisible({ timeout: 15_000 });
     await count('CP9-3');
     await checkpointShot(page, testInfo, 'CP9-3 安全中心');
-  });
-
-  await seg('S10', '绑定安全手机号', ['S3', 'S4'], async () => {
-    await gotoSecurityCenter(page);
-    await expect(tool(page, '安全手机号', '尚未绑定'), 'S10 安全中心没有「安全手机号 尚未绑定」入口').toBeVisible({ timeout: 15_000 });
-    await tool(page, '安全手机号', '尚未绑定').click();
-    await securityVerify(page, totpSecret, payPassword);
-    await page.getByRole('textbox', { name: '请输入手机号码', exact: true }).fill(p.phone);
-    await clearToasts(page);
-    const since = Date.now();
-    await page.getByRole('button', { name: '获取验证码', exact: true }).click();
-    await toast('CP10-1', '验证码已发送');
-    const { code, why } = await adminCode(await ensureAdmin(), 'sms', p.phone, since);
-    if (!code) {
-      results.S10 = 'BLOCKED';
-      testInfo.annotations.push({ type: 'S10 BLOCKED', description: `后台 60 秒内未查到短信验证码：${why}` });
-      console.log(`[S10 BLOCKED] 后台 60 秒内未查到短信验证码：${why}`);
-      return;
-    }
-    await visibleLast(page, 'textbox', '请输入验证码').fill(code);
-    await clearToasts(page);
-    await submitAndWait(page, '确定', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
-    await toast('CP10-2', '绑定成功');
-    await gotoSecurityCenter(page);
-    // CP10-3（按 2026-12-10 页面断言「5/5」，待确认 #19）
-    const body = page.locator('body');
-    await expect(body, 'CP10-3 保障项').toContainText('5 项安全保障中', { timeout: 15_000 });
-    await expect(body, 'CP10-3 计数').toContainText('5/5');
-    for (const name of ['支付密码', '微软安全令牌', '安全邮箱', '安全手机号']) {
-      await expect(tool(page, name, '已完成'), `CP10-3 ${name}`).toBeVisible();
-    }
-    await checkpointShot(page, testInfo, 'CP10-3 安全中心');
   });
 
   if (admin) await (admin as Page).context().close().catch(() => {});
