@@ -22,6 +22,7 @@ test('认验证码，认不出时说明原因且不带列表内容', () => {
   const pick = (rows: string[][], headers = head) => pickCode('email', headers, rows, key, since);
   expect(pick([row('2026-12-18 00:30:00', '您的验证码是：9999'), row('2026-12-18 00:40:05')]).code).toBe('1234');
   expect(pick([row('2026-12-18 00:39:00')]).code).toBe('1234'); // 60 秒误差内
+  expect(pick([row('2026-12-18 00:40:05.0', '您的验证码为 1234，31 分钟内有效。')]).code).toBe('1234'); // SIT 写法
   expect(pick([['au***@example.com', '您的验证码是：1234', '2026-12-18 00:40:05']]).code).toBe('1234'); // 列表脱敏
   const bad = [pick([]), pick([row('2026-12-18 00:40:05')], []),
     pick([row('2026-12-18 00:38:59')]), pick([row('2026-12-18 00:40:05', 'code 1234')])];

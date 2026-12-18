@@ -33,7 +33,8 @@ export function pickCode(kind: 'email' | 'sms', headers: string[], rows: string[
   if (!recent.length) return { why: `有 ${mine.length} 条记录，但没有一条是本次发送之后的（能认出时间的 ${timed.filter((r) => r.time).length} 条）` };
   for (const { c } of recent) {
     const raw = iVal >= 0 ? c[iVal] : c.join(' ');
-    const code = kind === 'email' ? raw.match(/验证码是[:：]\s*(\d{4,6})/)?.[1] : raw.match(/^\d{4,6}$/)?.[0];
+    // 两种写法：「您的验证码是:1234,…」（2026-12-09）、「您的验证码为 1234，31 分钟内有效。」（SIT 2026-12-18）
+    const code = kind === 'email' ? raw.match(/验证码[是为]\s*[:：]?\s*(\d{4,6})(?!\d)/)?.[1] : raw.match(/^\d{4,6}$/)?.[0];
     if (code) return { code, why: '' };
   }
   return { why: `有 ${recent.length} 条本次记录，但内容里没认出验证码` };
