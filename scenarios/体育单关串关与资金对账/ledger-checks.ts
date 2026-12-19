@@ -159,6 +159,22 @@ export async function checkLedger(root: string) {
     assert.equal(SportsLedger.unsettled(dir, member), undefined);
     SportsLedger.create(dir, next, member);
   }
+  // 上下分只转整数：切换场馆少不到 1 元可继续，少 1 元或同场馆少一分都拦截
+  const tailDir = join(root, 'tail');
+  const tail = SportsLedger.create(tailDir, run, member);
+  tail.begin(single, 100.53);
+  tail.accept(90.53);
+  assert.throws(() => tail.begin({ ...double, amount: 10 }, 90), /不连续/);
+  tail.begin({ ...double, amount: 10 }, 90.53);
+  tail.accept(80.53);
+  assert.throws(() => tail.begin({ ...single, provider: 'EB' }, 79.53), /不连续/);
+  tail.begin({ ...single, provider: 'EB' }, 80);
+  tail.accept(70);
+  tail.begin({ ...double, provider: 'EB', amount: 10 }, 70);
+  tail.accept(60);
+  tail.markVerified();
+  assert.equal(SportsLedger.read(tailDir, run, member).changes[2].adjustment, -0.53);
+  assert.equal(SportsLedger.unsettled(tailDir, member), undefined);
   const bad = join(root, 'damaged');
   SportsLedger.create(bad, run, member);
   appendFileSync(join(bad, run + '.jsonl'), '{"action":"beg');

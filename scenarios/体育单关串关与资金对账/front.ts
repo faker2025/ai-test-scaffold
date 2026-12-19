@@ -74,7 +74,8 @@ function choices(page: Page) {
     .locator('button[aria-pressed=false][aria-label^="大 "]:visible:not([disabled])');
 }
 
-export async function openProvider(page: Page, provider: Provider, amount: number) {
+/** floor 为允许的最低余额。切换场馆后低于它时继续等待，到时仍偏低就返回实际值，由调用方停止 */
+export async function openProvider(page: Page, provider: Provider, amount: number, floor = 0, waitMs = 30_000) {
   const tab = providerTab(page, provider);
   if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
   await expect(tab).toHaveAttribute('aria-selected', 'true');
@@ -90,10 +91,12 @@ export async function openProvider(page: Page, provider: Provider, amount: numbe
   let last = -1;
   await expect.poll(async () => {
     const value = await topBalance(page);
-    const ready = value >= amount && last === value;
+    const ready = value >= Math.max(amount, floor) && last === value;
     last = value;
     return ready;
-  }, { timeout: 30000, message: '体育余额未稳定或不足' }).toBe(true);
+  }, { timeout: waitMs, message: '体育余额未稳定或不足' }).toBe(true).catch(err => {
+    if (last < amount || last >= floor) throw err;
+  });
   return last;
 }
 

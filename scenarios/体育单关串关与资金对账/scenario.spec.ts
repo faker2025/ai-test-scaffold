@@ -12,7 +12,7 @@ import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
 import { Journal, ledgerRoot, localDay, localTime, requireSafe, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { planFrom, preflight } from './plan';
 import { kinds, providers, labelOf, type Slip } from './model';
-import { SportsLedger } from './ledger';
+import { minNext, SportsLedger } from './ledger';
 import { enterSports, inspectEbDuringUpgrade, openProvider, prepare, clearDraft, submitOnce, closeReceipt } from './front';
 import { verifySports, sportsDays } from './admin';
 
@@ -113,6 +113,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       try {
         await test.step('S2 从底部体育进入', async () => enterSports(front));
         let last = ledger?.changes.at(-1)?.after;
+        let lastProvider = ledger?.orders.at(-1)?.provider;
         for (const provider of providers) for (const kind of kinds) {
           const name = labelOf(provider, kind);
           if (resume && ledger?.orders.some(o => o.provider === provider && o.kind === kind)) {
@@ -121,9 +122,12 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
           }
           const id = provider.toLowerCase() + '-' + kind;
           stage = 'S2 ' + name;
+          const floor = last === undefined ? 0 : minNext(last, lastProvider !== provider);
+          lastProvider = provider;
           const before = await test.step(stage, async () => {
-            const balance = await openProvider(front, provider, plan.amount);
-            requireSafe(last === undefined || last <= balance, '体育余额比上一张扣款后减少，来源不明');
+            const balance = await openProvider(front, provider, plan.amount, floor);
+            if (last !== undefined && balance < last) log('观察', '体育余额由 ' + last + ' 变为 ' + balance + '，减少 ' + (last - balance).toFixed(2) + (balance >= floor ? '，为切换场馆留下的小数尾款' : ''));
+            requireSafe(balance >= floor, '体育余额比上一张扣款后减少，超出小数尾款，来源不明');
             if (last !== undefined && balance > last) log('观察', '两张之间余额增加 ' + (balance - last).toFixed(2) + '，可能是旧单派彩，来源未核');
             await shot(front, 'cp-2-' + id);
             log('PASS', 'CP2-1 早盘就绪，CP2-2 余额 ' + balance);

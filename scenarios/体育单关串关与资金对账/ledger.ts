@@ -15,6 +15,11 @@ type Event =
 
 const ownerId = (member: string) => accountId(member.trim().toLowerCase());
 
+/** 下一张的最低期初余额。场馆上下分只转整数，切换 OP、EB 时允许少不到 1 元的小数尾款，同场馆内不允许减少 */
+export function minNext(after: number, switched: boolean) {
+  return Math.max(0, units(after) - (switched ? precision - 1 : 0)) / precision;
+}
+
 function ledgerPath(root: string, run: string) {
   const date = run.slice(0, 4) + '-' + run.slice(4, 6) + '-' + run.slice(6, 8);
   if (!/^\d{8}-(?!00)\d\d$/.test(run) || !Number.isFinite(Date.parse(date)) ||
@@ -51,7 +56,10 @@ export class SportsLedger {
   get changes() { return structuredClone(this.items); }
   get pending() { return this.items.length > 0 && this.items.at(-1)?.after === undefined; }
   get complete() { return this.items.length === 4 && !this.pending; }
-  private get hasDebitGap() { return this.items.some(i => i.adjustment < 0); }
+  private get hasDebitGap() { return this.items.some((item, n) => n > 0 && this.isGap(this.items[n - 1], item.order, item.before)); }
+  private isGap(last: Item, order: Order, before: number) {
+    return units(before) < units(minNext(last.after!, last.order.provider !== order.provider));
+  }
   get verified() { return this.closed === 'verified' && !this.hasDebitGap; }
   get reviewed() { return this.closed === 'reviewed'; }
 
@@ -158,9 +166,9 @@ export class SportsLedger {
       if (this.pending || event.order.ticket !== undefined) throw Error('存在待核注单或提交状态错误');
       if (!Number.isSafeInteger(event.order.at) || event.order.at <= 0) throw Error('提交时间无效');
       validateSlip(event.order, event.before, this.items);
-      // 同一个体育钱包，切换 OP/EB 也要与全局上一张衔接。历史负差仅供人工核查。
+      // 切换 OP/EB 也要与全局上一张衔接，只放过不到 1 元的尾款。历史负差仅供人工核查。
       if (last) adjustment = (units(event.before) - units(last.after)) / precision;
-      if (save && adjustment < 0) throw Error('相邻注单余额不连续，禁止提交');
+      if (save && last && this.isGap(last, event.order, event.before)) throw Error('相邻注单余额不连续，禁止提交');
     } else if (event.action === 'accept') {
       if (!last || !this.pending || units(last.before) - units(event.after) !== units(last.order.amount)) {
         throw Error('余额扣减与整张金额不符，保留待核');

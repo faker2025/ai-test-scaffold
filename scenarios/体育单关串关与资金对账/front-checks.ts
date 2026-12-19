@@ -157,6 +157,17 @@ export async function checkFront(page: Page, root: string) {
   assert.ok(ledger.complete && !ledger.pending);
   assert.equal(await count(), 4);
   assert.equal(balance, 60.53);
+  // 切换场馆后余额先偏低再恢复时等它恢复，一直偏低时返回实际值供调用方停止
+  const wallet = (value: string, ms = 0) => page.locator('#wallet').evaluate((el, [text, wait]) => {
+    setTimeout(() => { el.textContent = text as string; }, wait as number);
+  }, [value, ms]);
+  await openProvider(page, 'EB', 10);
+  await wallet('40.00');
+  await wallet('60.53', 2000);
+  assert.equal(await openProvider(page, 'EB', 10, 60.53), 60.53);
+  await wallet('40.00');
+  assert.equal(await openProvider(page, 'EB', 10, 60.53, 2500), 40);
+  await wallet('60.53');
   // 用新的独立流水证明在点击及写入待核之前就已拒绝超限、错误总本金和变价。
   const guard = SportsLedger.create(join(root, 'guard'), '20261216-02', 'mock-member');
   const before = await openProvider(page, 'OP', 10);
