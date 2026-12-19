@@ -141,7 +141,18 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 2. 跑场景脚本时，用 `python scripts/test-env.py playwright-secrets` 代替 `scenario-run` 要求的 `mcp-refresh`，避免停掉别人的浏览器，然后运行 `show`。出现 `[WARN]`、`[FAIL]` 或显示的环境与本次要用的不一致时停止
 3. 娱乐场馆和体育场景还要求 `show` 输出里有 `ledger_dir` 和 `venues`，非 `uat` 环境另要有 `sandbox = True`。缺 `sandbox` 时请测试负责人确认，**不要自己加**。缺 `ledger_dir` 时按下面处理。停止并回复：「这台机器没有配置固定流水目录，无法防止重复投注，请改用团队指定的机器人（目前是 Paseo-Bot2）执行。」目录不存在或未迁入原流水时，脚本会在登录前停止，**不要新建空目录绕过**
 4. 每个任务用单独的工作目录。脚本提示「测试账号」或「当前工作目录」正在被使用时，回复「该账号（或工作目录）正在跑另一个任务，请等它结束后再发」，不要换成别人的账号，也不要结束别人的进程
-5. 机器要求使用受管浏览器时，按该机器的规则为发起人申请，并用 `caio-test-resources run` 包住场景命令。它注入 `CAIO_TEST_BROWSER_ENDPOINT` 后，四个场景都会连接这个 Chrome，前后台各用隔离窗口，结束后不关闭它。注入失败时停止，**不要**去掉包装让脚本自己启动 Chrome。同一发起人同一时间只跑一个场景
+5. 机器要求使用受管浏览器时，每次执行前都按下面顺序申请，不沿用上次的编号（空闲约一小时会被回收）：
+
+   ```text
+   caio-test-resources lookup '<含 actor 的 JSON>'            # 查发起人的 Chrome
+   caio-test-resources start-browser '<含 actor 的 JSON>'     # 没有实例时才新建
+   caio-test-resources connection '<含 actor、id、generation 的 JSON>'   # 核验连接
+   caio-test-resources run '<含 actor、id、generation、command、args 的 JSON>'   # 包住场景命令
+   ```
+
+   `actor` 只用 Slack 事件注入的身份，`id`、`generation` 取自回执。`run` 后面不能直接跟普通命令。环境变量写在 `caio-test-resources` 前面。在步骤 5 回显之前完成前三步，回显的命令要带上述字段，确认后若已被回收就重新申请，范围不变时不用再确认。结束后用 `release` 释放占用，不用 `close`。某一步失败时停止，写明是哪一步和原始报错，不只说「授权未成功」
+
+   `run` 注入 `CAIO_TEST_BROWSER_ENDPOINT` 后，四个场景都会连接这个 Chrome，前后台各用隔离窗口，结束后不关闭它。注入失败时停止，**不要**去掉包装让脚本自己启动 Chrome。同一发起人同一时间只跑一个场景
 
 ### 步骤 4：选择模式
 
