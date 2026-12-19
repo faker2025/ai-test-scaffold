@@ -1,7 +1,32 @@
 import { writeFileSync } from 'node:fs';
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
-import { describe, localTime, type Plan } from './run';
+import { describe, localTime, UnresolvedRound, type Plan } from './run';
+
+const accounts = () => [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME]
+  .filter((name): name is string => !!name);
+
+// 去掉账号、网址、单号和长串标识，合并空白，避免破坏记录表格
+function scrub(text: string) {
+  for (const name of accounts()) text = text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '***');
+  return text.replace(/https?:\S+|PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{6,}|[A-Za-z0-9_-]{25,}/gi, '…').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+}
+
+// 报告只留简短错误，避免把原始页面、动态码、网址或输入值写进记录。页面操作失败时写明卡在哪个元素。
+export function safeReason(e: unknown): string {
+  if (e instanceof UnresolvedRound) return e.message;
+  const full = e instanceof Error ? e.message.replace(/\x1b\[[\d;]*m/g, '') : '';
+  const first = full.split('\n', 1)[0];
+  if (/[\u4e00-\u9fa5]/.test(first) && !/密码|验证码|令牌|输入值|用户名|locator\.|expect\(/i.test(first)) {
+    return scrub(first).slice(0, 110);
+  }
+  const target = /(?:waiting for|Locator:)\s*(.+)/.exec(full)?.[1] ?? /strict mode violation: (.+?) resolved to/.exec(full)?.[1];
+  if (!target || /密码|验证码|令牌|用户名|password|code|totp/i.test(target)) return '页面、环境或身份校验未通过，请在本地复核对应步骤';
+  const count = /resolved to (\d+) elements/.exec(full)?.[1];
+  const why = count ? '有 ' + count + ' 个相同元素' : /intercepts pointer events/.test(full) ? '被其他内容挡住' :
+    /not enabled/.test(full) ? '不可点击' : /not stable/.test(full) ? '一直在移动' : '没有等到';
+  return '页面元素' + why + '：' + scrub(target).slice(0, 150);
+}
 
 // 投注结束、后台还没核完时先报的一行结果
 export function frontSummary(venues: readonly Venue[], count: number, attempts: readonly Attempt[], errors: readonly string[]) {
@@ -40,10 +65,9 @@ export class Evidence {
       if (!/^[a-z0-9-]+$/i.test(label)) throw Error('检查点名称异常');
       const name = label + '-' + venue + '-' + (this.pictures.length + 1) + '.png';
       const mask = [...masks];
-      const accounts = [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME];
       for (const frame of page.frames()) {
         mask.push(frame.locator('input[type=password],input[autocomplete=one-time-code],input#code,input#keyCode,img[alt="验证码"]'));
-        for (const account of accounts) if (account) mask.push(frame.getByText(account, { exact: false }));
+        for (const account of accounts()) mask.push(frame.getByText(account, { exact: false }));
         mask.push(frame.getByText(/(?:PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{11,})/i));
       }
       if (admin) mask.push(page.locator('header,.dl-header,.ant-layout-header'));
@@ -58,9 +82,17 @@ export class Evidence {
 
   async failed(page: Page, stage: string, venue: Venue, admin = false) {
     if (page.isClosed() || await page.locator('input[type=password]:visible,input#code:visible').count().catch(() => 1)) return;
-    const masks = admin ? page.frames().flatMap(f => [f.locator('.ant-table,.ant-select,input,.ant-dropdown')]) :
-      [page.locator('iframe.game:visible')];
+    const masks = admin ? page.frames().flatMap(f => [f.locator('.ant-table,.ant-select,input,.ant-dropdown')]) : [];
+    const taken = this.pictures.length;
     await this.shot(page, venue, admin)('fail-' + stage + '-1', masks).catch(() => {});
+    if (admin) return;
+    // 游戏画面保留在截图里，账号和长单号照常遮住。再记下当时的文字，供判断是维护、弹窗还是加载慢。
+    const frames = page.frames().slice(1);
+    const texts = await Promise.all((frames.length ? frames : [page.mainFrame()])
+      .map(f => f.locator('body').innerText({ timeout: 2000 }).catch(() => '')));
+    const seen = scrub(texts.join(' '));
+    this.log('S' + stage + ' ' + venue + ' 失败画面', '观察', (this.pictures[taken] ?? '截图失败') +
+      '，游戏内文字：' + (seen.slice(0, 200) || '无'));
   }
 
   async finish(attempts: Attempt[]) {

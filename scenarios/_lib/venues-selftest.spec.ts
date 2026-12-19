@@ -6,7 +6,7 @@ import { openSession } from '../娱乐场馆游戏投注与资金对账/session'
 import { SportsLedger } from '../体育单关串关与资金对账/ledger';
 import { verifyOrders } from '../娱乐场馆游戏投注与资金对账/verify';
 import { matchOrders, orderDays } from '../娱乐场馆游戏投注与资金对账/admin';
-import { Evidence } from '../娱乐场馆游戏投注与资金对账/evidence';
+import { Evidence, safeReason } from '../娱乐场馆游戏投注与资金对账/evidence';
 import { needsQuery, ordersVerified, reviewCandidate, switchStatus, type Resolution } from '../娱乐场馆游戏投注与资金对账/review';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -305,6 +305,35 @@ test('只读关闭在报告首页告警，S6 可保留独立查询结果', async
   expect(report).toMatch(/1 项告警：S2 OP彩票 自动转账关闭[\s\S]*S2 OP彩票 \| WARN[\s\S]*S6 OP彩票 \| PASS/);
   expect(evidence.errors).toEqual([]);
   expect(info.annotations.some(a => a.type === 'WARN')).toBe(true);
+});
+
+test('失败时保留游戏画面和文字，写明卡在哪个元素，不带出账号、单号和网址', async ({ page }, info) => {
+  const name = process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME;
+  process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME = 'mockuser';
+  try {
+    await page.setContent('<iframe class="game" width="300" height="300"></iframe>');
+    const frame = page.frames()[1];
+    await frame.setContent('<p>系统维护中 | MockUser 单号 123456789012 https://mock.invalid/x</p>' +
+      '<button>注单</button><button>注单</button><div style="position:relative"><button id="under">投注</button>' +
+      '<div style="position:absolute;inset:0;background:#fff">公告</div></div>');
+    const evidence = new Evidence(info, plan());
+    await evidence.failed(page, '3', 'EB真人');
+    expect(evidence.pictures).toEqual(['fail-3-1-EB真人-1.png']);
+    expect(evidence.lines[0]).toMatch(/失败画面 \| 观察 \| fail-3-1-EB真人-1\.png，游戏内文字：系统维护中 \/ \*\*\* 单号 … …/);
+    expect(evidence.lines[0]).not.toMatch(/mockuser|123456|mock\.invalid/i);
+    expect(evidence.errors).toEqual([]);
+    const reason = async (run: () => Promise<unknown>) => safeReason(await run().then(() => undefined, e => e));
+    expect(await reason(() => frame.getByText('注单', { exact: true }).click({ timeout: 500 }))).toMatch(/有 2 个相同元素：.*注单/);
+    expect(await reason(() => frame.locator('#under').click({ timeout: 500 }))).toMatch(/被其他内容挡住：.*#under/);
+    expect(await reason(() => frame.locator('.name.da').waitFor({ timeout: 200 }))).toMatch(/没有等到：.*\.name\.da/);
+    expect(await reason(() => expect(frame.locator('.gone')).toBeVisible({ timeout: 200 }))).toMatch(/没有等到：.*\.gone/);
+    expect(await reason(() => frame.getByText('mockuser 订单').waitFor({ timeout: 200 }))).not.toContain('mockuser');
+    expect(await reason(() => page.locator('input[type=password]').fill('secret-x', { timeout: 200 }))).toBe('页面、环境或身份校验未通过，请在本地复核对应步骤');
+    expect(safeReason(Error('投注金额应为 10，页面为 1'))).toBe('投注金额应为 10，页面为 1');
+  } finally {
+    if (name === undefined) delete process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME;
+    else process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME = name;
+  }
 });
 
 test('结案命令限制原轮次、证据号和票据，拒绝组合授权或同时解锁钱包', () => {

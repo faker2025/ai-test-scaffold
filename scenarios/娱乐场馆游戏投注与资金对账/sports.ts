@@ -466,7 +466,10 @@ async function sportsReceipt(f: Frame, s: 'OP体育' | 'EB体育', event: string
 async function esportsReceipt(f: Frame, ctx: PlayContext, event: string, submitted: number, before: number, balanceOf: typeof readGameBalance) {
   await expect(options.OP电竞.submit(f), '已点确认投注，投注栏 15 秒内没有关闭').toBeHidden({ timeout: 15_000 });
   for (const word of ['注单', '未结算']) {
-    await text(f, word).click().catch(() => { throw Error('已点确认投注，打不开「' + word + '」'); });
+    await text(f, word).click().catch(e => {
+      const why = /intercepts pointer events/.test(e.message) ? '被其他内容挡住' : /strict mode/.test(e.message) ? '有多个同名按钮' : '没有找到或点不动';
+      throw Error('已点确认投注，打不开「' + word + '」，' + why);
+    });
   }
   let id: string | undefined;
   let receiptOdds: number | undefined;

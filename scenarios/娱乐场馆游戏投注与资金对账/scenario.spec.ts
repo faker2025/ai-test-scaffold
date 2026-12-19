@@ -16,7 +16,7 @@ import { playLottery } from './lottery';
 import { playLive, prepareF08 } from './live';
 import { playSports, prepareSports } from './sports';
 import { playSlots } from './slots';
-import { Evidence, frontSummary } from './evidence';
+import { Evidence, frontSummary, safeReason } from './evidence';
 import { openSession } from './session';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
@@ -305,14 +305,3 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
     }
   }
 });
-
-// 报告只留简短错误，避免把原始页面、动态码、网址或输入值写进记录。
-function safeReason(e: unknown): string {
-  if (e instanceof UnresolvedRound) return e.message;
-  const msg = e instanceof Error ? e.message.split('\n', 1)[0] : '';
-  const text = msg.replace(/https?:\S+|\d{5,}|[A-Za-z0-9_-]{25,}/gi, '…');
-  if (!/[\u4e00-\u9fa5]/.test(text) || /密码|验证码|令牌|输入值|用户名|locator\.|expect\(/i.test(text)) {
-    return '页面、环境或身份校验未通过，请在本地复核对应步骤';
-  }
-  return text.slice(0, 110);
-}
