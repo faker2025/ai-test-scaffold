@@ -7,6 +7,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[1] / "test-env.py"
 BASE = """# 团队模板
@@ -66,6 +67,20 @@ class SaveAccountTest(unittest.TestCase):
         self.assertNotIn("pay_password", self.read()["cash_user"])
         self.assertEqual(self.read()["admin"]["username"], "mock_admin")
         self.assertIn("# 收款会员", (self.dir / "owen.toml").read_text(encoding="utf-8"))
+
+    def test_production_only_opens_for_the_ai_spec(self):
+        (self.dir / "ai.spec.ts").write_text("", encoding="utf-8")
+        (self.dir / "echo.py").write_text("import os; print('flag', os.environ.get('TESTENV_PRODUCTION'))", encoding="utf-8")
+        run = lambda *a, env="prod": self.tool("run", sys.executable, "echo.py", *a, name="base.toml", env=env)
+        self.assertIn("flag None", run(env="uat")[1])
+        with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):
+            self.assertEqual(run("ai.spec.ts")[0], 1)
+        with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
+            self.assertIn("flag true", run("ai.spec.ts")[1])
+            self.assertEqual(run("scenario.spec.ts")[0], 1)
+            self.assertEqual(self.tool("show", name="base.toml", env="prod")[0], 0)
+            self.assertEqual(self.tool("playwright-secrets", name="base.toml", env="prod")[0], 1)
+            self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="prod")[0], 1)
 
     def test_token_is_optional(self):
         plain = {"username": "mock_sit", "password": "x"}

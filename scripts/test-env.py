@@ -24,7 +24,7 @@ AI 在 browser_type / browser_fill_form 中填写密钥名，Playwright MCP 自�
 账号：[<环境>.accounts.<账号键>] 可配置任意多个，可选 site（登录地址键，PC / H5 共用的账号写成列表）、desc（权限说明）；
 show 按账号分组输出，账号键即 Playwright 的 isolatedContext 名，多个账号可同时在线、互不串登录态。
 
-标记 production = true 的环境拒绝使用。需要 Python 3.11+。
+标记 production = true 的环境拒绝使用，只有 venue-ai.py --production 能用（它设置 AI_TEST_PRODUCTION=<环境名>）。需要 Python 3.11+。
 """
 
 from __future__ import annotations
@@ -50,6 +50,8 @@ except ModuleNotFoundError:  # pragma: no cover
 
 ENV_FILE_VAR = "AI_TEST_ENV_FILE"
 ENV_NAME_VAR = "AI_TEST_ENV"
+PRODUCTION_VAR = "AI_TEST_PRODUCTION"
+PRODUCTION_SPEC = "ai.spec.ts"  # 唯一允许在生产运行的脚本
 SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api_?key|cookie", re.IGNORECASE)
 SECRETS_OUT = Path(".playwright-mcp/secrets.env")
 
@@ -69,7 +71,7 @@ def find_file() -> Path | None:
     return p if p.is_file() else None
 
 
-def load_env(path: Path) -> tuple[str, dict]:
+def load_env(path: Path, allow_production: bool = False) -> tuple[str, dict]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -81,7 +83,7 @@ def load_env(path: Path) -> tuple[str, dict]:
     if not isinstance(env, dict):
         names = [k for k, v in data.items() if isinstance(v, dict)]
         raise TestEnvError(f"环境 {name!r} 不存在（可选：{', '.join(names) or '无'}）")
-    if env.get("production") is True:
+    if env.get("production") is True and not (allow_production and os.environ.get(PRODUCTION_VAR) == name):
         raise TestEnvError(f"环境 {name!r} 标记为 production，禁止使用")
     return name, env
 
@@ -173,8 +175,9 @@ def cmd_show() -> int:
     if path is None:
         print("[FAIL] 未找到 test-env.toml（复制 test-env.example.toml 后填写，或用 AI_TEST_ENV_FILE 指定）")
         return 1
-    name, env = load_env(path)
-    problems = secrets_problems(path, env)
+    name, env = load_env(path, allow_production=True)
+    # 生产不用 Playwright MCP，也不生成它的密钥文件
+    problems = [] if env.get("production") is True else secrets_problems(path, env)
     if problems:
         print_secrets_problems(problems)
         print()
@@ -368,7 +371,7 @@ def cmd_run(args: list[str]) -> int:
     if path is None:
         print("[FAIL] 未找到 test-env.toml")
         return 1
-    name, env = load_env(path)
+    name, env = load_env(path, allow_production=any(Path(a).name == PRODUCTION_SPEC for a in args))
     exe = shutil.which(args[0])
     if exe is None:
         print(f"[FAIL] 找不到命令：{args[0]}")
@@ -377,6 +380,8 @@ def cmd_run(args: list[str]) -> int:
     variables = env_vars(env)
     child_env.update(variables)
     child_env["TESTENV_NAME"] = name
+    if env.get("production") is True:
+        child_env["TESTENV_PRODUCTION"] = "true"
     child_env.setdefault("PYTHON", sys.executable)  # 有的机器没有 python 命令，脚本沿用当前解释器
     print(f"[OK] 环境 {name}：已注入 {len(variables)} 个 TESTENV_* 变量（不显示值），运行：{' '.join(args)}", flush=True)
     return subprocess.run([exe, *args[1:]], env=child_env).returncode

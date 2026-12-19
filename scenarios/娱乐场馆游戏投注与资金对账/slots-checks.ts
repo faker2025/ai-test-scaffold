@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import type { PlayContext } from './model';
-import { playSlots, slotView, slotWaitMs } from './slots';
+import { playSlots, slotLoaded, slotView, slotWaitMs } from './slots';
 import { decode, refs } from './vision';
 
 const image = (name: string) => readFileSync(join(refs, 'slot-' + name + '.png'));
@@ -23,6 +23,13 @@ export async function checkSlots(page: Page) {
   assert(before?.state === 'ready' && first?.state === 'ready' && second?.state === 'ready');
   assert(!before.digits.equals(first.digits) && !first.digits.equals(second.digits));
   assert.equal(slotView(decode(image('balance'))), null);
+  // Mac 的中文字体不同，按钮上还多一圈提示文字，也要认得出，点击位置一致
+  const mac = slotView(decode(image('stake-mac')));
+  assert(mac?.state === 'ready' && Math.abs(mac.point.x - before.point.x) <= 1 && Math.abs(mac.point.y - before.point.y) <= 1);
+  for (const name of ['stake', 'stake-mac']) assert(slotLoaded(decode(image(name))));
+  const other = decode(image('stake-mac'));
+  for (let y = 631; y < 645; y++) for (let x = 268; x < 278; x++) other.data.fill(0, (y * other.width + x) * 4, (y * other.width + x) * 4 + 3);
+  assert.equal(slotView(other), null); // Mac 上金额不是 4.00 同样拒绝
 
   const address = 'https://slots.invalid/';
   const oldUrl = process.env.TESTENV_H5_URL;

@@ -74,7 +74,17 @@ username = "demo_user_01"
 password = "<在本机填写>"
 totp_secret = "<在本机填写，Base32>"
 
-# 生产环境如需登记地址，必须标记 production = true，CLI 会拒绝使用
+# 生产环境必须标记 production = true，CLI 会拒绝使用。只有娱乐场馆 AI 随机试玩加 --production 时能用，只用测试会员和测试资金
 [prod]
 production = true
 pc_url = "https://www.example.com"
+# 要跑 AI 随机试玩时再填下面几项，账号直接写在执行机器上，不经过聊天
+# h5_url = "https://m.example.com"
+# admin_url = "https://admin.example.com"
+# venues = ["OP体育", "PP电子"]
+# ledger_dir = "/绝对路径"
+# [prod.accounts.cash_user]
+# username = "<生产测试会员>"
+# password = "<在本机填写>"
+# pay_password = "<在本机填写>"
+# totp_secret = "<在本机填写，生产登录需要>"

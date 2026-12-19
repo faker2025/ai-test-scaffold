@@ -326,6 +326,8 @@ test('失败时保留游戏画面和文字，写明卡在哪个元素，不带�
     expect(await reason(() => frame.getByText('注单', { exact: true }).click({ timeout: 500 }))).toMatch(/有 2 个相同元素：.*注单/);
     expect(await reason(() => frame.locator('#under').click({ timeout: 500 }))).toMatch(/被其他内容挡住：.*#under/);
     expect(await reason(() => frame.locator('.name.da').waitFor({ timeout: 200 }))).toMatch(/没有等到：.*\.name\.da/);
+    await frame.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<p class="off" hidden>大厅</p>'));
+    expect(await reason(() => frame.locator('.off').waitFor({ timeout: 300 }))).toMatch(/存在但不可见：.*\.off/);
     expect(await reason(() => expect(frame.locator('.gone')).toBeVisible({ timeout: 200 }))).toMatch(/没有等到：.*\.gone/);
     expect(await reason(() => frame.getByText('mockuser 订单').waitFor({ timeout: 200 }))).not.toContain('mockuser');
     expect(await reason(() => page.locator('input[type=password]').fill('secret-x', { timeout: 200 }))).toBe('页面、环境或身份校验未通过，请在本地复核对应步骤');

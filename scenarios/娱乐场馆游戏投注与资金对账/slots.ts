@@ -8,8 +8,16 @@ import type { PlayContext, Receipt } from './model';
 import { decode, findPatch, refs, type Raster } from './vision';
 import { readGameBalance } from './wallet';
 
-const reference = join(refs, 'slot-stake.png');
-let sample: Raster | undefined;
+// 中文字体随系统不同，Windows 和 Mac 各留一张参考图。每次须与同一张的全部特征相符。
+const names = ['slot-stake.png', 'slot-stake-mac.png'];
+let samples: Raster[] | undefined;
+const references = () => samples ??= names.map(name => decode(readFileSync(join(refs, name))));
+// 只比对旋转箭头。按钮上方的提示文字时有时无。
+const spin = (image: Raster, ref: Raster, radius: number) => findPatch(image, ref, [172, 490, 52, 44], radius);
+const betting = (image: Raster, ref: Raster, radius: number) => findPatch(image, ref, [170, 411, 48, 20], radius);
+
+// 进场后判断游戏画面是否已加载
+export const slotLoaded = (image: Raster) => references().some(ref => !!spin(image, ref, 8) && !!betting(image, ref, 8));
 
 type Ready = { state: 'ready'; point: { x: number; y: number }; digits: Buffer };
 type View = Ready | { state: 'spinning' } | null;
@@ -17,7 +25,14 @@ type View = Ready | { state: 'spinning' } | null;
 // 同一个画面内同时识别游戏名、完整赌注栏和金额“4”，不能把 14.00 等当作 4.00。
 // 坐标框只用于比对参考图。实际点击点必须来自当次旋转按钮的唯一匹配。
 export function slotView(image: Raster): View {
-  const ref = sample ??= decode(readFileSync(reference));
+  for (const ref of references()) {
+    const view = viewBy(image, ref);
+    if (view) return view;
+  }
+  return null;
+}
+
+function viewBy(image: Raster, ref: Raster): View {
   const stake = findPatch(image, ref, [221, 627, 91, 20], 2);
   if (!stake || !findPatch(image, ref, [39, 18, 62, 19], 2)) return null;
   // 金额整块的相似度会稀释小数位的差别。再逐像素核对 ¥4.00 的白色字形，
@@ -28,8 +43,8 @@ export function slotView(image: Raster): View {
     if ((ref.data[from + 1] >= 150) !== (image.data[to + 1] >= 150)) return null;
   }
 
-  const point = findPatch(image, ref, [164, 480, 66, 63], 4);
-  const ready = findPatch(image, ref, [170, 411, 48, 20], 4);
+  const point = spin(image, ref, 4);
+  const ready = betting(image, ref, 4);
   if (!point && !ready) {
     // 录制中旋转时按钮会变为红色方形停止键，不能只依据“下注！”暂时消失判定已转。
     let red = 0;

@@ -46,6 +46,30 @@ class ReplayCliTest(unittest.TestCase):
                     self.assertEqual(child[prefix + "SANDBOX"], "0")
                     self.assertEqual([k for k in child if k.endswith("_SANDBOX")], [prefix + "SANDBOX"])
 
+    def test_venue_ai_requires_sandbox_and_drops_stale_env(self):
+        script = str(SCRIPTS / "venue-ai.py")
+
+        def invoke(*args, env=None):
+            with (patch("os.environ", env or {}), patch.object(sys, "argv", [script, "start", *args]),
+                  patch("subprocess.run") as launch, patch("shutil.rmtree"),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                launch.return_value.returncode = 0
+                runpy.run_path(script)["main"]()
+                return launch.call_args.kwargs["env"]
+
+        child = invoke("--sandbox", "--random", "2", env={"TESTENV_NAME": "old", "SCENARIO_VENUE_ONLY": "OP体育"})
+        self.assertEqual((child["SCENARIO_VENUE_AI"], child["SCENARIO_VENUE_RANDOM"], child["SCENARIO_VENUE_ONLY"]), ("new", "2", ""))
+        self.assertNotIn("TESTENV_NAME", child)
+        self.assertNotIn("AI_TEST_PRODUCTION", invoke("--sandbox", env={"AI_TEST_PRODUCTION": "uat"}))
+        real = invoke("--env", "prod", "--production", "--only", "PP电子", "--limit", "5")
+        self.assertEqual((real["AI_TEST_PRODUCTION"], real["SCENARIO_VENUE_SANDBOX"], real["SCENARIO_VENUE_LIMIT"]), ("prod", "0", "5"))
+        self.assertEqual(invoke("--check", "20261220-120000")["SCENARIO_VENUE_SANDBOX"], "0")
+        for args, env in (([], {}), (["--check", "20261220-120000", "--sandbox"], {}),
+                          (["--sandbox", "--only", "PP电子", "--random", "1"], {}), (["--sandbox", "--limit", "11"], {}),
+                          (["--sandbox", "--production"], {})):
+            with self.subTest(args=args, env=env), self.assertRaises(SystemExit):
+                invoke(*args, env=env)
+
     def test_preview_keeps_explicit_plan_parameters_even_in_dry_run(self):
         env = {"SCENARIO_DRY_RUN": "1"}
         _, venue = self.invoke("venue", "--only", "PP电子", "--count", "1", "--limit", "4", env=env)

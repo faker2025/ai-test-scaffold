@@ -1,6 +1,4 @@
 // 仅用于 PP 电子的游戏画布，其他控件都有页面元素。找不到、画面缩放或出现多处匹配时不提供点击位置。
-import type { Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // 使用项目已锁定的 Playwright PNG 解码器。只在 Node 端处理截图，不向页面发送图像。
@@ -12,11 +10,6 @@ export const decode = (bytes: Buffer): Raster => PNG.sync.read(bytes);
 
 // 参考图保持 393×659 原画布，只留用于比对的图标，其余涂灰，不含账号和页面内容。
 export const refs = join(__dirname, 'refs');
-const references = new Map<string, Raster>();
-function template(name: string) {
-  if (!references.has(name)) references.set(name, decode(readFileSync(join(refs, name))));
-  return references.get(name)!;
-}
 
 export function findPatch(image: Raster, reference: Raster, box: Box, radius = 8): Point | null {
   const [x, y, w, h] = box;
@@ -60,8 +53,4 @@ export function findPatch(image: Raster, reference: Raster, box: Box, radius = 8
     }
   }
   return hit;
-}
-
-export async function visiblePatch(page: Page, reference: string, box: Box, radius = 8): Promise<Point | null> {
-  return findPatch(decode(await page.screenshot({ scale: 'css' })), template(reference), box, radius);
 }

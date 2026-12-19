@@ -24,10 +24,11 @@ async function openBoard(game: FrameLocator) {
     await game.locator('.nav-back:visible').click();
   }
   const board = game.locator('.quick-bet.confirm:visible');
-  const home = game.getByText('经典彩票', { exact: true });
+  // 页面里另有隐藏的同名文字
+  const home = game.getByText('经典彩票', { exact: true }).filter({ visible: true });
   await home.or(board).first().waitFor({ state: 'visible' });
-  if (await home.isVisible()) {
-    await game.getByText('即开彩', { exact: true }).click();
+  if (await home.count()) {
+    await game.getByText('即开彩', { exact: true }).filter({ visible: true }).click();
     // 推荐区还会重复同一彩种，录制取即开彩首个同名条目，进入后再核对玩法。
     await game.locator('p.name:visible').filter({ hasText: /^竞速秒秒彩$/ }).first().click();
   }

@@ -69,7 +69,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 ### 选择环境
 
-四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境一律拒绝。
+四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境拒绝运行，只有[娱乐场馆 AI 随机试玩](娱乐场馆游戏投注与资金对账/scenario.md#在生产运行)加 `--production` 时可以，只用生产测试会员和测试资金。
 
 - 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。
 - 娱乐场馆、体育：命令后加 `--env <环境键>`，如 `npm run scenario:sports -- --review --env test`，不写为 `uat`。这两个场景不读取当前终端的 `AI_TEST_ENV`，避免误用环境。
@@ -127,6 +127,7 @@ Playwright MCP 的 `mcp-refresh` 会停掉本机所有旧的 Playwright MCP 进�
 
 在仓库根目录执行 `npm run scenario:venues -- --review`，脚本打开前台和后台窗口。它会处理首页公告、登录验证和后台图片验证码，读取开关及余额，按场馆、投注时间、会员查单。只读模式不要求投注授权，不切换开关，不进入场馆。
 
+- 想随机测场馆和游戏，用 [AI 随机试玩](娱乐场馆游戏投注与资金对账/scenario.md#ai-随机试玩)。AI 看画面操作，页面元素变了也能继续，`/qa 执行 娱乐场馆` 默认走这个。
 - `npm run scenario:venues` 只预演本轮计划。
 - `npm run scenario:venues -- --check 20261216-04` 用实际轮次编号复查本机已有订单，只打开后台。旧版已受理但缺少 S6 核单记录的轮次也用此命令。钱包已转回仍须核对注单。
 - 离场后至少等待 6 秒，查到转回后再核实主账户实收。人工登记钱包复核须附 `--evidence-ref`。自动转账关闭时只读模式显示 WARN。待核订单先看[人工核单流程](娱乐场馆游戏投注与资金对账/scenario.md#如何处理一笔待核)，核单与钱包复核分两步完成。见五项修复自测。
@@ -152,7 +153,7 @@ Playwright MCP 的 `mcp-refresh` 会停掉本机所有旧的 Playwright MCP 进�
 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/<场景名>" --project=pc
 ```
 
-`test-env.py run` 把 `test-env.toml` 当前环境注入为 `TESTENV_*` 环境变量（不打印值），生产环境拒绝运行。失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`（不入库），其中的密钥值在运行结束时被替换为 `<secret 变量名>`。
+`test-env.py run` 把 `test-env.toml` 当前环境注入为 `TESTENV_*` 环境变量（不打印值），生产环境拒绝运行（AI 随机试玩除外）。失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`（不入库），其中的密钥值在运行结束时被替换为 `<secret 变量名>`。
 
 trace 会记录输入框明文（含密码），默认关闭；排查时设 `SCENARIO_TRACE=1` 再运行，只在本机用 `npx playwright show-trace` 查看，不发给 AI、不入库。
 

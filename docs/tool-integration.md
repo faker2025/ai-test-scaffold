@@ -121,7 +121,7 @@ export AI_TEST_APPS_DIR=/path/to/apps
 | 敏感值屏蔽 | 键名含 `password` / `pwd` / `secret` / `token` / `api_key` / `cookie` 的值，在 CLI 输出中显示为 `***`；api-cli 落盘结果同样屏蔽 |
 | 生产保护 | 环境表中写 `production = true` 的环境，CLI 拒绝解析其占位符 |
 | 出错 | 文件缺失、环境不存在、键不存在时，命令直接 `[FAIL]`，不会把 `{{...}}` 原样发出 |
-| 场景回归脚本 | `python scripts/test-env.py run <命令…>` 把当前环境所有键注入为 `TESTENV_*` 环境变量（如 `TESTENV_PC_URL`、`TESTENV_ACCOUNTS_USER_PASSWORD`）后运行命令，只打印变量个数；生产环境拒绝 |
+| 场景回归脚本 | `python scripts/test-env.py run <命令…>` 把当前环境所有键注入为 `TESTENV_*` 环境变量（如 `TESTENV_PC_URL`、`TESTENV_ACCOUNTS_USER_PASSWORD`）后运行命令，只打印变量个数；生产环境拒绝，只有 `venue-ai.py start --production` 例外 |
 | 2FA | 测试环境不强制 `totp_secret`（Base32，加引号），会员绑定过微软安全令牌的建议配置；`python scripts/test-env.py totp <账号键>` 只输出当前 6 位动态码，供 AI 执行场景时当步填写。注册时才绑定的 2FA，从绑定页读出明文密钥或 `otpauth://` 链接，用 `echo <密钥> \| python scripts/test-env.py totp --stdin` 取码（脚本用 `totpFromSecret()`），密钥不落盘 |
 
 示例：

@@ -7,7 +7,7 @@ const accounts = () => [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env
   .filter((name): name is string => !!name);
 
 // 去掉账号、网址、单号和长串标识，合并空白，避免破坏记录表格
-function scrub(text: string) {
+export function scrub(text: string) {
   for (const name of accounts()) text = text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '***');
   return text.replace(/https?:\S+|PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{6,}|[A-Za-z0-9_-]{25,}/gi, '…').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
 }
@@ -24,7 +24,7 @@ export function safeReason(e: unknown): string {
   if (!target || /密码|验证码|令牌|用户名|password|code|totp/i.test(target)) return '页面、环境或身份校验未通过，请在本地复核对应步骤';
   const count = /resolved to (\d+) elements/.exec(full)?.[1];
   const why = count ? '有 ' + count + ' 个相同元素' : /intercepts pointer events/.test(full) ? '被其他内容挡住' :
-    /not enabled/.test(full) ? '不可点击' : /not stable/.test(full) ? '一直在移动' : '没有等到';
+    /not enabled/.test(full) ? '不可点击' : /not stable/.test(full) ? '一直在移动' : /resolved to (?:\d+ )?hidden|unexpected value "hidden"/.test(full) ? '存在但不可见' : '没有等到';
   return '页面元素' + why + '：' + scrub(target).slice(0, 150);
 }
 

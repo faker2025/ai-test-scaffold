@@ -2,13 +2,12 @@
 // npm run scenario:venues -- --review
 // npm run scenario:venues -- --preview
 import { test, expect, type Browser, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, recoverAll, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
-import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, localTime, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
+import { amounts, describe, type Journal, ledgerRoot, localDay, localTime, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
 import { pollVenues, reviewDeadline, verify } from './verify';
 import { isSports } from './accounting';
 import { needsQuery, switchStatus, type Matches } from './review';
@@ -17,26 +16,10 @@ import { playLive, prepareF08 } from './live';
 import { playSports, prepareSports } from './sports';
 import { playSlots } from './slots';
 import { Evidence, frontSummary, safeReason } from './evidence';
-import { openSession } from './session';
+import { openSession, preflight } from './session';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.describe.configure({ retries: 0 });
-
-function preflight() {
-  const result = execFileSync('python', ['scripts/test-env.py', 'show'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONUTF8: '1' },
-  });
-  requireSafe(!/\[WARN\]|\[FAIL\]/.test(result) && result.includes('当前环境：' + env('TESTENV_NAME') + '（'),
-    '环境不一致或有警告。检查该环境的 test-env.py show，未登录');
-  for (const key of ['TESTENV_ADMIN_URL', 'TESTENV_H5_URL']) {
-    const url = new URL(env(key));
-    const field = key === 'TESTENV_ADMIN_URL' ? 'admin_url' : 'h5_url';
-    const configured = result.split(/\r?\n/).find(line => line.startsWith(field + ' = '))?.split(' = ')[1];
-    const protocol = url.protocol === 'https:' || (field === 'admin_url' && url.protocol === 'http:');
-    requireSafe(protocol && isTestHost(url, process.env) && !url.username && !url.password &&
-      configured && new URL(configured).href === url.href, '必须使用环境工具配置的测试站点');
-  }
-}
 
 test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }, info) => {
   test.skip(info.project.name !== 'h5', 'H5 为唯一入口，PC 会话在同一测试内创建');

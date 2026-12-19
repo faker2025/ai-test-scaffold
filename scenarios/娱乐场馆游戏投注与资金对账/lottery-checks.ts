@@ -13,7 +13,7 @@ const fixture = String.raw`
   const order = () => '第' + stamp.slice(0, 10).replaceAll('-', '') + '-' + issue + '期';
   const balance = () => '<span class="balance">余额 ￥ ' + wallet + '</span>';
   function home() {
-    show('<div>经典彩票</div><div>即开彩</div><p class="name" onclick="board()">竞速秒秒彩</p>');
+    show('<div hidden>经典彩票</div><div hidden>即开彩</div><div>经典彩票</div><div>即开彩</div><p class="name" onclick="board()">竞速秒秒彩</p>');
   }
   function board() {
     show('<div>竞速秒秒彩 投注即开 动画开启</div><h6 class="info-text">' + (issue || '') + '期</h6>' +

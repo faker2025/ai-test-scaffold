@@ -6,11 +6,11 @@ import type { Attempt, Shot, Venue } from './model';
 import { isSports, openingAfterReturn, precision, slotDisplayMatches, sportsAfter, sportsEntryMatches,
   sportsOpening, units } from './accounting';
 import { localDay } from './run';
-import { visiblePatch } from './vision';
+import { slotLoaded } from './slots';
+import { decode } from './vision';
 
 export type Wallet = { main: number; game: number; at: number; enabled: boolean; priorReturn?: number };
 const recoveryGap = 6_000;
-const ppReference = 'slot-stake.png';
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
 const text = (page: Page, label: string) => page.getByText(label, { exact: true }).filter({ visible: true });
 const body = (page: Page) => page.locator('body').innerText();
@@ -280,9 +280,10 @@ async function gameReady(page: Page, venue: Venue, incoming?: number) {
     const frames = page.frames().filter(f => f !== page.mainFrame());
     const texts = await Promise.all(frames.map(f => f.locator('body').innerText({ timeout: 1000 }).catch(() => '')));
     if (texts.some(t => /访问受?限制|登录限制|access restricted|^\s*(403|416)\b/i.test(t))) throw Error('场馆访问受限');
+    // 浏览器自带的错误页，等下去也不会好
+    if (texts.some(t => /找不到.*服务器\s*IP|无法访问此网站|ERR_[A-Z_]+/.test(t))) throw Error('场馆网址打不开，请检查执行机器的网络或 DNS');
     if (venue === 'PP电子') {
-      return frames.length > 0 && !!await visiblePatch(page, ppReference, [164, 480, 66, 63])
-        && !!await visiblePatch(page, ppReference, [170, 411, 48, 20]);
+      return frames.length > 0 && slotLoaded(decode(await page.screenshot({ scale: 'css' })));
     }
     const index = texts.findIndex(t => markers[venue].test(t));
     if (index === -1) return false;
