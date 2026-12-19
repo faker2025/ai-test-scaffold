@@ -5,6 +5,7 @@ import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
 import type { Attempt, Shot, Venue } from './model';
 import { isSports, openingAfterReturn, precision, settleSlot, slotDisplayMatches, slotOpening, sportsAfter, sportsEntryMatches,
   sportsOpening, units } from './accounting';
+import { localDay } from './run';
 import { visiblePatch } from './vision';
 
 export type Wallet = { main: number; game: number; at: number; enabled: boolean; priorReturn?: number };
@@ -401,8 +402,30 @@ export function returnCleared(result: NonNullable<ReturnType<typeof transferAmou
   const stakes = attempts.filter(a => a.status === 'accepted');
   const expected = stakes.reduce((sum, a) => sum - units(a.amount) + units(a.payout), units(result.incoming) - units(result.priorReturn ?? 0));
   if (Math.abs(units(result.returned) - expected) >= precision) throw Error('转回金额与转入、投注输赢不符，需人工核对');
-  if (now.main < result.returned) throw Error('主账户余额少于转回金额，需人工核对');
+  if (now.main < result.returned) throw Error('主账户余额少于转回金额，请查之后有无提现、互转或后台扣款，需人工核对');
   return '转入 ' + result.incoming + '，转回 ' + result.returned + '，投注 ' + stakes.length + ' 笔，金额相符';
+}
+
+// 记录页默认只显示当天，隔天改选 90 天（平台上限）。列表最新在前，每次加载 10 条，往下滚到进场之前的记录为止。
+export async function findReturn(page: Page, venue: Venue, at: number) {
+  if (localDay(at) !== localDay()) {
+    await text(page, '今天').click();
+    await text(page, '90天').click();
+    await expect(text(page, '今天')).toBeHidden();
+  }
+  const start = Math.floor(at / 1000) * 1000;
+  let seen = -1;
+  await expect.poll(async () => {
+    const source = await body(page);
+    const times = [...source.matchAll(/(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/g)].map(m => Date.parse(m[1] + 'T' + m[2] + '+08:00'));
+    const complete = times.some(t => t < start) || times.length === seen;
+    seen = times.length;
+    if (complete && transferAmounts(source, venue, at)?.returned != null) return true;
+    await page.mouse.move(196, 400);
+    await page.mouse.wheel(0, 8000);
+    return false;
+  }, { message: '转账记录（最近 90 天）中未找到本轮的转入和转回，需人工核对', intervals: [2000], timeout: 60_000 }).toBe(true);
+  return transferAmounts(await body(page), venue, at)!;
 }
 
 export async function reviewReturn(page: Page, venue: Venue, at: number, attempts: readonly Attempt[], shot: Shot) {
@@ -415,11 +438,9 @@ export async function reviewReturn(page: Page, venue: Venue, at: number, attempt
   if (game >= 1) throw Error('钱还在场馆，请在前台转账页点「一键回收」后重新查单');
   await openHistory(page);
   await text(page, '交易记录').waitFor();
-  const history = async () => transferAmounts(await body(page), venue, at);
-  await expect.poll(async () => (await history())?.returned != null, {
-    message: '当日转账记录中未找到本轮的转入和转回，需人工核对', timeout: 20_000 }).toBe(true);
+  const result = await findReturn(page, venue, at);
   await shot('cp-5-1-history');
-  return returnCleared((await history())!, { main, game }, attempts);
+  return returnCleared(result, { main, game }, attempts);
 }
 
 export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, timeout = 30_000) {

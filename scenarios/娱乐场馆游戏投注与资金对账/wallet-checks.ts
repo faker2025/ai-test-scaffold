@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import type { Page, Route } from '@playwright/test';
 import type { Attempt } from './model';
-import { baseline, enterVenue, leaveVenue, loginMember, venueTail, reconcileWallet, returnCleared, transferAmounts } from './wallet';
+import { baseline, enterVenue, findReturn, leaveVenue, loginMember, venueTail, reconcileWallet, returnCleared, transferAmounts } from './wallet';
 
 async function checkJourney(page: Page, at: number, ledger: string, stale = false) {
   const viewport = page.viewportSize();
@@ -169,11 +169,26 @@ function checkReturnCleared() {
   assert.throws(() => clear({}, [{ ...bet, status: 'booked' }]), /未决/);
 }
 
+// 隔天核对：默认当天无记录，改选 90 天后滚动加载，较新的其他场馆记录排在前面
+async function checkFindReturn(page: Page) {
+  const row = (label: string, time: string, value: string) => `<div>${label}</div><div>${time}</div><div>${value}</div><div>已完成</div>`;
+  const newer = Array.from({ length: 10 }, (_, i) => row('主账号->OP电竞', '2026-12-16 09:00:' + (59 - i), '-5.00')).join('');
+  const older = row('OP体育->主账号', '2026-12-16 00:05:00', '1,190.00') + row('主账号->OP体育', '2026-12-16 00:00:11', '-1,200.00') +
+    row('主账号->OP体育', '2026-12-15 20:00:00', '-7.00');
+  await page.setContent(`<div id="day" onclick="pick.hidden=false">今天</div>
+    <div id="pick" hidden><div onclick="pick.hidden=true;day.textContent='最近';list.innerHTML=newer">90天</div></div>
+    <div id="list" style="min-height:3000px">暂无数据</div>
+    <script>const newer = ${JSON.stringify(newer)}, older = ${JSON.stringify(older)};
+      addEventListener('scroll', () => { if (day.textContent !== '今天' && !window.more) { window.more = 1; setTimeout(() => list.innerHTML += older, 300); } });</script>`);
+  assert.deepEqual(await findReturn(page, 'OP体育', Date.parse('2026-12-16T00:00:10+08:00')), { incoming: 1200, returned: 1190 });
+}
+
 // 自检仅使用本地应答。假凭据仅用于确认操作顺序，不访问任何站点，不保留截图或验证码。
 export async function checkWallet(page: Page) {
   const at = Date.parse('2026-12-16T00:00:10+08:00');
   checkReconciliation(at);
   checkReturnCleared();
+  await checkFindReturn(page);
   const into = '主账号->OP彩票\n2026-12-16 00:00:11\n-1,200.00\n已完成';
   const back = 'OP彩票->主账号\n2026-12-16 00:00:25\n1,199.00\n已完成';
   assert.deepEqual(transferAmounts(back + '\n' + into, 'OP彩票', at), { incoming: 1200, returned: 1199 });
