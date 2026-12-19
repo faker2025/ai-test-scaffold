@@ -67,7 +67,7 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(self.read()["admin"]["username"], "mock_admin")
         self.assertIn("# 收款会员", (self.dir / "owen.toml").read_text(encoding="utf-8"))
 
-    def test_token_is_optional_only_outside_uat(self):
+    def test_token_is_optional(self):
         plain = {"username": "mock_sit", "password": "x"}
         read = lambda: tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))["test"]["accounts"]["admin"]
         self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="test")[0], 0)
@@ -75,13 +75,12 @@ class SaveAccountTest(unittest.TestCase):
         self.assertIn("totp_secret", read())
         self.assertEqual(self.tool("save-account", "admin", data=plain, env="test")[0], 0)
         self.assertEqual(read(), plain)
-        code, out = self.tool("save-account", "admin", data=plain)
-        self.assertEqual(code, 1)
-        self.assertIn("totp_secret", out)
+        self.assertEqual(self.tool("save-account", "admin", data=plain)[0], 0)  # UAT 同样不强制
+        self.assertEqual(self.tool("check-accounts", "注册到完善个人资料")[0], 0)
 
     def test_rejects_bad_input_without_writing(self):
         for data in ({**OWEN, "totp_secret": "123456"}, {**OWEN, "password": ""}, {**OWEN, "password": "a\nb"},
-                     {"username": "a", "password": "b"}, {**OWEN, "role": "x"}, ["x"]):
+                     {"username": "a"}, {**OWEN, "role": "x"}, ["x"]):
             with self.subTest(data=data):
                 code, out = self.tool("save-account", "cash_user", data=data)
                 self.assertEqual(code, 1, out)
@@ -105,7 +104,7 @@ class SaveAccountTest(unittest.TestCase):
                      "/qa 存账号 SIT 会员 <用户名> 密码 <登录密码> 支付密码 <支付密码> 令牌密钥 <令牌密钥>", "/qa 存账号 SIT 收款会员 <用户名>"):
             self.assertIn(text, out)
         self.assertFalse((self.dir / "owen.toml").exists())
-        self.assertIn("UAT 必填", check(env="uat")[1])
+        self.assertIn("- 后台账号：/qa 存账号 UAT 后台 <用户名> 密码 <登录密码>", check(env="uat")[1].splitlines())
         self.assertNotIn("付款会员", check(scenario="注册到完善个人资料")[1])
         self.assertEqual(check(scenario="不存在")[0], 2)
         self.assertIn("- 会员：缺 用户名、登录密码", check(scenario="体育单关串关与资金对账")[1].splitlines())
@@ -135,8 +134,7 @@ class SaveAccountTest(unittest.TestCase):
         os.environ["SCENARIO_ACCOUNT"] = "9randomName"
         self.addCleanup(os.environ.pop, "SCENARIO_ACCOUNT", None)
         self.assertIn("/qa 存账号 UAT 备用会员 9randomName", check()[1])
-        self.assertEqual(self.tool("save-account", "m_9randomname", data=plain)[0], 1)
-        self.assertEqual(self.tool("save-account", "m_9randomname", "--no-totp", data=plain)[0], 0)
+        self.assertEqual(self.tool("save-account", "m_9randomname", data=plain)[0], 0)
         self.assertEqual(self.read()["m_9randomname"], plain)
         self.assertEqual(check()[0], 0)
 

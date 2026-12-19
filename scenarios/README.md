@@ -111,7 +111,7 @@ python scripts/test-env.py save-account cash_user < account.json   # 用完删�
 python scripts/test-env.py playwright-secrets
 ```
 
-`account.json` 为 `{"username": "…", "password": "…", "totp_secret": "…", "pay_password": "…"}`，`pay_password` 可省略，非 UAT 环境登录不需要令牌时 `totp_secret` 也可省略。后台账号把 `cash_user` 换成 `admin`。也可以直接手动编辑自己的账号文件。`base.toml` 之后的改动不会同步到已有的个人文件。
+`account.json` 为 `{"username": "…", "password": "…", "totp_secret": "…", "pay_password": "…"}`，`pay_password` 和 `totp_secret` 可省略。会员绑定过令牌的建议带上 `totp_secret`，登录要求身份验证时会用到。后台账号把 `cash_user` 换成 `admin`。也可以直接手动编辑自己的账号文件。`base.toml` 之后的改动不会同步到已有的个人文件。
 
 执行前用 `python scripts/test-env.py check-accounts <场景名>` 检查账号是否配齐，缺少时会列出缺哪些、怎么配。
 

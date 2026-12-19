@@ -7,9 +7,8 @@
   python scripts/test-env.py mcp-refresh          # 改过 test-env.toml 后一键生效：必要时重新生成 secrets.env，并停掉加载了旧密钥的 Playwright MCP（下次调用自动重启）；加 --dry-run 只预览
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
   python scripts/test-env.py save-admin-session   # 打开后台登录页（预填账号密码），手动输入验证码登录后自动保存登录态到 .playwright-mcp/storage/，供场景脚本复用
-  python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password、totp_secret，可选 pay_password；非 uat 环境可省略 totp_secret），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
+  python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password，可选 totp_secret、pay_password），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
   python scripts/test-env.py save-account cash_user --from <用户名>  # 把文件里已保存的会员设为默认付款会员，不用再输密码；账号键 user（收款会员）只需要 username
-  python scripts/test-env.py save-account <账号键> --no-totp   # UAT 会员还没绑定令牌、准备补绑时用，允许不填 totp_secret
   python scripts/test-env.py check-accounts <场景名>  # 执行前检查账号是否配齐；缺少时列出缺哪些、怎么配（给 /qa 直接转述，不含密码）
   python scripts/test-env.py totp <账号键>        # 按 accounts.<账号键>.totp_secret 输出当前 6 位 2FA 动态码（只输出动态码）
   python scripts/test-env.py totp --stdin          # 从标准输入读临时密钥（Base32 或 otpauth:// 链接），用于注册时刚绑定的 2FA；不需要 test-env.toml
@@ -534,8 +533,6 @@ def cmd_check_accounts(args: list[str]) -> int:
             acc = saved_member(env, payer)
         elif role == PAYEE and payee is not None:
             acc = {"username": payee}
-        if name == "uat" and "password" in fields:
-            fields = (*fields, "totp_secret")
         missing = [f for f in fields if not acc.get(f)]
         found.append((title, acc.get("username", "")))
         if not missing:
@@ -549,9 +546,7 @@ def cmd_check_accounts(args: list[str]) -> int:
         if "password" in fields:
             parts.append("密码 <登录密码>")
         if role == PAYER:
-            parts.append("支付密码 <支付密码>")
-        if "password" in fields:
-            parts.append("令牌密钥 <令牌密钥>")
+            parts.append("支付密码 <支付密码> 令牌密钥 <令牌密钥>")
         commands.append((title, " ".join(parts)))
     target = os.environ.get("SCENARIO_ACCOUNT") if scenario == "注册到完善个人资料" else None
     if target:
@@ -572,12 +567,13 @@ def cmd_check_accounts(args: list[str]) -> int:
         print("\n配置方法：私聊机器人，逐条发送下面的消息，把 <…> 换成真实内容：")
         print("\n".join(f"- {t}：{c}" for t, c in commands))
         members = [a["username"] for k, a in accounts.items() if k not in (PAYER, ADMIN)
-                   and a.get("username") and a.get("password") and a.get("pay_password") and (name != "uat" or a.get("totp_secret"))]
+                   and a.get("username") and a.get("password") and a.get("pay_password")]
         if members and payer is None and any(p.startswith(("付款会员", "会员")) for p in problems):
             print(f"- 付款会员也可以用已保存的账号，不用再发密码：/qa 设付款会员 {label} <用户名>（可选：{'、'.join(members)}）")
         if any("令牌密钥" in c for _t, c in commands):
             print("\n令牌密钥是绑定微软安全令牌时显示的那串字母数字，不是 6 位动态码。"
-                  + ("UAT 必填，只有准备补绑的会员可以没有。" if name == "uat" else "账号没有绑定令牌时，去掉「令牌密钥」这一项。"))
+                  "测试环境不强制，会员没有绑定令牌时去掉这一项；绑定过的建议带上，登录要求身份验证时会用到。")
+        if any("密码" in c for _t, c in commands):
             print("只在私聊里发送，收到「已保存」后删除带密码的消息。")
         print(f"这次检查的是 {label}，其他环境要单独配置。全部存好后，重新发送原来的 /qa 消息。")
     if scenario == "存取款":
@@ -587,9 +583,6 @@ def cmd_check_accounts(args: list[str]) -> int:
 
 def cmd_save_account(args: list[str]) -> int:
     """密码只走标准输入，不放命令行参数，避免出现在进程列表里。"""
-    no_totp = args[1:] == ["--no-totp"]
-    if no_totp:
-        args = args[:1]
     copy = len(args) == 3 and args[0] == PAYER and args[1] == "--from"
     if not copy and (len(args) != 1 or not re.fullmatch(r"[a-z][a-z0-9_]*", args[0])):
         print("[FAIL] 用法：python scripts/test-env.py save-account <账号键>，标准输入为 JSON；或 save-account cash_user --from <已保存的用户名>")
@@ -624,8 +617,6 @@ def cmd_save_account(args: list[str]) -> int:
     if path.name == "base.toml":
         raise TestEnvError("base.toml 是团队公共模板，不能存个人账号")
     env_name, _env = load_env(source)  # 同时拒绝生产环境
-    if env_name == "uat" and "totp_secret" not in fields and role != PAYEE and not no_totp:
-        raise TestEnvError("缺少 totp_secret，UAT 账号必须提供")
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
     # 同目录临时文件再替换，中断时不会留下半份配置；mkstemp 在 macOS / Linux 上默认仅本人可读

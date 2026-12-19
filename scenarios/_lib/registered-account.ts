@@ -6,7 +6,7 @@ export type Account = { username: string; password: string; totpSecret: string; 
 
 /** 写入 test-env.py 当前使用的账号文件，账号键默认就是用户名。返回失败原因，成功返回 undefined */
 export function saveAccount(a: Account, key = a.username): string | undefined {
-  const done = spawnSync(pythonExecutable(), ['scripts/test-env.py', 'save-account', key, ...(a.totpSecret ? [] : ['--no-totp'])], {
+  const done = spawnSync(pythonExecutable(), ['scripts/test-env.py', 'save-account', key], {
     input: JSON.stringify({ username: a.username, password: a.password, totp_secret: a.totpSecret || undefined, pay_password: a.payPassword }),
     encoding: 'utf8', env: { ...process.env, AI_TEST_ENV: process.env.TESTENV_NAME, PYTHONUTF8: '1' },
   });
