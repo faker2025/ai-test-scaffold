@@ -391,6 +391,37 @@ export async function reviewZeroWallet(page: Page, shot: Shot) {
   return result;
 }
 
+// 中断轮次的事后核对，只读。没有进场前余额，只按转账记录、逐笔派彩和当前场馆余额判断，场馆只转整数，容许不到 1 元的尾款。
+export function returnCleared(result: NonNullable<ReturnType<typeof transferAmounts>>, now: { main: number; game: number },
+    attempts: readonly Attempt[]): string {
+  if (attempts.some(a => !['accepted', 'not-submitted', 'not-booked'].includes(a.status) ||
+      a.status === 'accepted' && a.payout === undefined)) throw Error('存在未决或派彩不明的投注，先查单核对');
+  if (result.returned === null) throw Error('转账记录中未见离场转回');
+  if (now.game >= 1) throw Error('钱还在场馆，请在前台转账页点「一键回收」后重新查单');
+  const stakes = attempts.filter(a => a.status === 'accepted');
+  const expected = stakes.reduce((sum, a) => sum - units(a.amount) + units(a.payout), units(result.incoming) - units(result.priorReturn ?? 0));
+  if (Math.abs(units(result.returned) - expected) >= precision) throw Error('转回金额与转入、投注输赢不符，需人工核对');
+  if (now.main < result.returned) throw Error('主账户余额少于转回金额，需人工核对');
+  return '转入 ' + result.incoming + '，转回 ' + result.returned + '，投注 ' + stakes.length + ' 笔，金额相符';
+}
+
+export async function reviewReturn(page: Page, venue: Venue, at: number, attempts: readonly Attempt[], shot: Shot) {
+  await transferPage(page, venue);
+  // 打开转账页可能触发自动回收，稍等到账。仍在场馆时由 returnCleared 提示
+  const read = async () => readPair(await body(page), '余额', venue);
+  await expect.poll(async () => ((await read())?.game ?? 1) < 1, { timeout: 20_000 }).toBe(true).catch(() => {});
+  const { main, game } = await transferPage(page, venue);
+  await shot('cp-2-2-wallet');
+  if (game >= 1) throw Error('钱还在场馆，请在前台转账页点「一键回收」后重新查单');
+  await openHistory(page);
+  await text(page, '交易记录').waitFor();
+  const history = async () => transferAmounts(await body(page), venue, at);
+  await expect.poll(async () => (await history())?.returned != null, {
+    message: '当日转账记录中未找到本轮的转入和转回，需人工核对', timeout: 20_000 }).toBe(true);
+  await shot('cp-5-1-history');
+  return returnCleared((await history())!, { main, game }, attempts);
+}
+
 export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, timeout = 30_000) {
   await exitGame(page);
   try {

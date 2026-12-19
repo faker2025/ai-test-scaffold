@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import type { Page, Route } from '@playwright/test';
 import type { Attempt } from './model';
-import { baseline, enterVenue, leaveVenue, loginMember, venueTail, reconcileWallet, transferAmounts } from './wallet';
+import { baseline, enterVenue, leaveVenue, loginMember, venueTail, reconcileWallet, returnCleared, transferAmounts } from './wallet';
 
 async function checkJourney(page: Page, at: number, ledger: string, stale = false) {
   const viewport = page.viewportSize();
@@ -150,10 +150,30 @@ function checkReconciliation(at: number) {
   assert.throws(() => pp({}, { ...spin, status: 'pending' }), /未决/);
 }
 
+// 事后核对：只有金额相符才放行
+function checkReturnCleared() {
+  const bet: Attempt = { venue: 'OP体育', amount: 10, status: 'accepted', at: 1, before: 100, after: 90, payout: 0 };
+  const clear = (change: object, bets: Attempt[] = [], now = { main: 42480, game: 0 }) =>
+    returnCleared({ incoming: 42480, returned: 42480, ...change }, now, bets);
+  assert.match(clear({}), /金额相符/);
+  assert.match(clear({ returned: 42470 }, [bet]), /投注 1 笔/);
+  assert.match(clear({ incoming: 42486, priorReturn: 6 }), /金额相符/);
+  assert.match(clear({ returned: 42471 }, [{ ...bet, payout: 1.97 }]), /金额相符/);
+  assert.match(clear({ returned: 42480 }, [{ ...bet, status: 'not-submitted' }]), /投注 0 笔/);
+  assert.throws(() => clear({ returned: 42479 }), /不符/);
+  assert.throws(() => clear({}, [bet]), /不符/);
+  assert.throws(() => clear({ returned: null }), /未见/);
+  assert.throws(() => clear({}, [], { main: 42480, game: 1 }), /一键回收/);
+  assert.throws(() => clear({}, [], { main: 42479, game: 0 }), /主账户/);
+  assert.throws(() => clear({}, [{ ...bet, status: 'pending' }]), /未决/);
+  assert.throws(() => clear({}, [{ ...bet, status: 'booked' }]), /未决/);
+}
+
 // 自检仅使用本地应答。假凭据仅用于确认操作顺序，不访问任何站点，不保留截图或验证码。
 export async function checkWallet(page: Page) {
   const at = Date.parse('2026-12-16T00:00:10+08:00');
   checkReconciliation(at);
+  checkReturnCleared();
   const into = '主账号->OP彩票\n2026-12-16 00:00:11\n-1,200.00\n已完成';
   const back = 'OP彩票->主账号\n2026-12-16 00:00:25\n1,199.00\n已完成';
   assert.deepEqual(transferAmounts(back + '\n' + into, 'OP彩票', at), { incoming: 1200, returned: 1199 });

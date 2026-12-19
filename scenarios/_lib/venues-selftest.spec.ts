@@ -245,6 +245,22 @@ test('进场中断必须先查原钱包。后台查单本身不会解除阻塞',
   expect(fresh.outstanding).toBeUndefined();
 });
 
+test('自动核清只能在查单时登记，登记后可以开新轮次', ({}, info) => {
+  const root = info.outputPath('checked');
+  const p = plan();
+  const run = Journal.open(root, p, 'mock');
+  run.enter('OP彩票');
+  expect(() => run.checkedWallet('OP彩票')).toThrow(/操作模式/);
+  const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+  expect(Math.abs(Date.now() - check.enteredAt)).toBeLessThan(5000);
+  expect(() => check.checkedWallet('OP体育')).toThrow();
+  check.checkedWallet('OP彩票');
+  expect(() => check.checkedWallet('OP彩票')).toThrow(/状态不符/);
+  const next = Journal.open(root, { ...p, run: '20261216-07' }, 'mock');
+  expect(next.outstanding).toBeUndefined();
+  expect(next.previousTail('OP彩票')).toBeUndefined();
+});
+
 test('按会员隔离历史，原会员仍受保护，旧版人工凭证可读，坏表头不得当成他人', ({}, info) => {
   const root = info.outputPath('members');
   const p = plan();

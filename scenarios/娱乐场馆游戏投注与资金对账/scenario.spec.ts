@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
-import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, reviewZeroWallet, type Wallet } from './wallet';
+import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
 import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, planFrom, playOnce, requireSafe, UnresolvedRound, walletGuidance } from './run';
 import { verify } from './verify';
@@ -49,6 +49,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
   test.setTimeout((write ? 110 + 30 * earlyChecks : 45) * 60_000);
   const evidence = new Evidence(info, plan);
   let journal: Journal | undefined;
+  let recheck = false;
   let candidate: Attempt | undefined;
   let reviewRows: Matches | undefined;
   let release: (() => void) | undefined;
@@ -71,10 +72,11 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         plan.only = journal.header.only;
         requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在环境配置范围内');
       }
+      recheck = plan.mode === 'check' && !!journal?.outstanding && !plan.walletReviewed && !plan.resolution;
       // 预演和锁冲突不启动浏览器。后台经公司测试网络直连，前台沿用默认网络。
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
-      if (front) {
+      if (front || recheck) {
         mobile = await openBrowser({ channel: 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
           isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
@@ -83,7 +85,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       await loginAdmin(admin, { account: 'admin', storageStatePath: false });
       expect(await isAdminLoggedIn(admin)).toBe(true);
       expect(h5?.context()).not.toBe(admin.context());
-      evidence.log('S1', 'PASS', front ? '双端登录完成，会员已核实，后台原窗口只读' : '仅登录后台，前台未打开');
+      evidence.log('S1', 'PASS', h5 ? '双端登录完成，会员已核实，后台原窗口只读' : '仅登录后台，前台未打开');
     });
     if (dry) {
       for (const s of ['S2 开关与基线', 'S3 转入', 'S4 受理与扣款', 'S5 离场对账', 'S6 后台核单']) {
@@ -238,6 +240,18 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       requireSafe(plan.mode === 'check' && journal?.outstanding === plan.walletReviewed && plan.walletRef, '需先核对原场馆和原轮次及凭证');
       journal.confirmWallet(plan.walletReviewed, plan.walletRef);
       evidence.log('S5 ' + plan.walletReviewed, '观察', '按本次人工确认登记钱包已复核，证据 ' + plan.walletRef);
+    } else if (recheck && journal?.outstanding && h5) {
+      const venue = journal.outstanding;
+      try {
+        const note = await reviewReturn(h5, venue, journal.enteredAt, journal.attempts.filter(a => a.venue === venue), evidence.shot(h5, venue));
+        journal.checkedWallet(venue);
+        evidence.log('S5 ' + venue, 'PASS', note + '，钱包已自动核清，可以开新轮次');
+      } catch (e) {
+        await evidence.failed(h5, '5', venue);
+        evidence.log('S5 ' + venue, 'BLOCKED', safeReason(e));
+        evidence.log('S5 ' + venue, '观察', walletGuidance(venue));
+        throw e;
+      }
     } else if (plan.mode === 'check' && journal?.outstanding) {
       evidence.log('S5 ' + journal.outstanding, '观察', walletGuidance(journal.outstanding));
     }

@@ -41,7 +41,7 @@ const validRun = (s: string) => /^\d{8}-(?!00)\d\d$/.test(s) &&
 
 export function walletGuidance(venue: Venue) {
   requireSafe(venues.includes(venue), '原场馆异常，请人工核查');
-  return '仅查单不会解除钱包待核。人工核清主账户实收和尾款后，才可在原 --check 命令单独追加 --wallet-reviewed ' +
+  return '查单会自动核对转账记录，金额相符即解除。仍未解除时，人工核清主账户实收和尾款后，才可在原 --check 命令单独追加 --wallet-reviewed ' +
     venue + ' --evidence-ref <脱敏复核单编号>。差额未清不得登记';
 }
 
@@ -116,7 +116,7 @@ export function amounts(plan: Pick<Plan, 'count' | 'limit' | 'h40'>, venue: Venu
 
 export function describe(plan: Plan) {
   if (plan.prepare) return plan.only.join('、') + '，定位检查，自动进出场及预览，禁止提交';
-  if (plan.mode === 'check') return '仅查原轮次 ' + plan.run + '，不打开前台' +
+  if (plan.mode === 'check') return '仅查原轮次 ' + plan.run + '，钱包待核时登录前台只读核对' +
     (plan.walletReviewed ? '，登记钱包人工复核 ' + plan.walletReviewed + '，证据 ' + plan.walletRef : '') +
     (plan.resolution ? '，人工复核流水 #' + (plan.resolution.index + 1) + '，证据 ' + plan.resolution.ref : '');
   if (plan.mode === 'date' || plan.mode === 'review') {
@@ -142,7 +142,7 @@ type Entry = { action: 'submit' | 'start' | 'accept' | 'skip' | 'observe'; index
 type ReviewEntry = { action: 'review'; at: number; resolution: Resolution };
 type VerifiedEntry = { action: 'verified'; at: number; venue: Venue; indices: number[] };
 type Tail = { opening: number; closing: number };
-type WalletEntry = { action: 'enter' | 'reconciled' | 'manual'; venue: Venue; at: number; tail?: Tail; ref?: string };
+type WalletEntry = { action: 'enter' | 'reconciled' | 'manual' | 'checked'; venue: Venue; at: number; tail?: Tail; ref?: string };
 
 function readHeader(root: string, run: string): History {
   const header: History = JSON.parse(readFileSync(path.join(root, run, 'plan.json'), 'utf8'));
@@ -175,12 +175,14 @@ export class Journal {
   readonly attempts: Attempt[] = [];
   private readonly verified = new Set<number>();
   private active?: Venue;
+  private activeAt = 0;
   private readonly tails = new Map<Venue, { at: number; amount?: number }>();
   private lastSlotAt?: number;
   private tailMismatch = false;
   private readonly entered = new Set<Venue>();
   private constructor(readonly folder: string, readonly header: History, private readonly checking: boolean) {}
   get outstanding() { return this.active; }
+  get enteredAt() { return this.activeAt; }
   get unverifiedOrders() {
     return this.attempts.filter((a, index) => a.status === 'accepted' && !this.verified.has(index));
   }
@@ -304,6 +306,8 @@ export class Journal {
   enter(venue: Venue) { this.wallet({ action: 'enter', venue, at: Date.now() }, true); }
   reconciled(venue: Venue, tail?: Tail) { this.wallet({ action: 'reconciled', venue, at: Date.now(), tail }, true); }
   confirmWallet(venue: Venue, ref: string) { this.wallet({ action: 'manual', venue, at: Date.now(), ref }, true); }
+  // 查单时已按转账记录自动核对。尾款按未知处理，下轮重新读取
+  checkedWallet(venue: Venue) { this.wallet({ action: 'checked', venue, at: Date.now() }, true); }
 
   private wallet(entry: WalletEntry, save: boolean) {
     const { action, venue, at, tail } = entry;
@@ -311,11 +315,11 @@ export class Journal {
     if (action === 'manual' && (save || entry.ref !== undefined)) validateEvidenceRef(entry.ref);
     if (action !== 'manual') requireSafe(entry.ref === undefined, '非人工登记不得填写复核编号');
     requireSafe(this.header.only.includes(venue) && Number.isSafeInteger(at) && at > 0 &&
-      (!save || (action === 'manual') === this.checking), '钱包场馆或操作模式不符');
+      (!save || (action === 'manual' || action === 'checked') === this.checking), '钱包场馆或操作模式不符');
     if (action === 'enter') {
       requireSafe(!this.active && !this.entered.has(venue), '钱包未核清或场馆已进入');
     } else {
-      requireSafe((action === 'reconciled' || action === 'manual') && this.active === venue &&
+      requireSafe((action === 'reconciled' || action === 'manual' || action === 'checked') && this.active === venue &&
         !this.attempts.some(a => a.venue === venue && a.status === 'pending'), '钱包状态不符或存在未决提交');
     }
     requireSafe(!this.tailMismatch || action !== 'reconciled', '期初尾款不符，请单独人工复核钱包');
@@ -329,9 +333,10 @@ export class Journal {
         (!save || prior === undefined || (sports ? tail.opening >= prior : tail.opening === prior)), '跨轮尾款不符');
     }
     if (save) appendFileSync(path.join(this.folder, 'wallet.jsonl'), JSON.stringify(entry) + '\n', { flush: true });
-    if (carries && (tail || action === 'manual')) this.tails.set(venue, { at, amount: tail?.closing });
+    if (carries && (tail || action === 'manual' || action === 'checked')) this.tails.set(venue, { at, amount: tail?.closing });
     this.entered.add(venue);
     this.active = action === 'enter' ? venue : undefined;
+    this.activeAt = at;
   }
 
   record(action: Entry['action'], index: number, value: Attempt) {
