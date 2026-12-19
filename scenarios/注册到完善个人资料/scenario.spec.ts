@@ -15,7 +15,7 @@ import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
 import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
-import { checkpointShot, env, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
+import { checkpointShot, env, fakeTronAddress, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
@@ -37,7 +37,7 @@ function makeParams(existing?: string) {
     email,
     alipayAccount: email,
     bankCardNo: `6222${digits}`, // 15 位，每次不同（同一卡号不可重复绑定）
-    vcAddress: `trn${suffix}`,
+    vcAddress: fakeTronAddress(), // UAT 会校验格式（2026-12-19 实跑提示「请输入正确的虚拟币地址」）
     dcAddress: `rhf${suffix}`,
   };
 }

@@ -1,5 +1,5 @@
 // 场景脚本公共函数：读取 test-env.py run 注入的变量、生成唯一数据、2FA 动态码、检查点截图。
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 
 /** 读取 TESTENV_* 变量；缺失时只报变量名，不输出任何值。 */
@@ -19,6 +19,16 @@ export function uniqueSuffix(): string {
 /** 化名手机号：138 0000 + 4 位随机数（只用于测试环境）。 */
 export function fakePhone(): string {
   return `1380000${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+}
+
+/** 格式和校验位都正确的 TRC20 地址（T 开头 34 位）。默认随机生成，没有人持有私钥，只用于测试环境 */
+export function fakeTronAddress(body = randomBytes(20)): string {
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest();
+  const raw = Buffer.concat([Buffer.from([0x41]), body]);
+  let n = BigInt('0x' + Buffer.concat([raw, sha(sha(raw)).subarray(0, 4)]).toString('hex'));
+  let out = '';
+  for (; n > 0n; n /= 58n) out = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[Number(n % 58n)] + out;
+  return out;
 }
 
 /** 接受 Base32 密钥（可带空格、短横线）或 otpauth://totp/...?secret=... 链接，返回大写 Base32。 */
