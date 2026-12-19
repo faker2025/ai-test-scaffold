@@ -145,8 +145,8 @@ type Options = {
   bridge: Pick<Bridge, 'ask'>; count: number; limit: number; skip: readonly string[]; maxSteps?: number; settle?: number;
   shot: (label: string) => Promise<string>; record: (bet: Bet) => void; log: (note: string) => void;
   random?: (n: number) => number; real?: boolean; kind?: string; game?: string; skipVenues?: readonly string[]; chose?: (venue: string) => void;
-  // 返回打开该场馆的办法，没登记过时为空
-  opener?: (venue: string) => (() => Promise<void>) | undefined;
+  // 返回打开该场馆的办法，不知道类型时为空
+  opener?: (venue: string) => (() => Promise<void>) | undefined | '';
   learned?: (venue: string, kind: string, img?: string) => void;
 };
 

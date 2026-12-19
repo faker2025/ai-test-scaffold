@@ -130,12 +130,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           chose: picked => save({ venue: picked }),
           opener: picked => {
             const known = registered({ kind, venue: picked });
-            const card = cards()[picked];
-            return known ? () => openVenue(h5, known) : card && (() => openCard(h5, card.kind, picked, card.img));
+            const type = kind ?? kinds.find(k => picked.endsWith(k));
+            return known ? () => openVenue(h5, known) : type && (() => openCard(h5, type, picked, cards()[picked]?.img));
           },
           // 投出第一笔说明场馆进对了，记下入口，下次由脚本打开
           learned: (picked, kind, img) => {
-            if (registered({ kind, venue: picked })) return;
+            if (!img || registered({ kind, venue: picked })) return;
             writeFileSync(cardFile, JSON.stringify({ ...cards(), [picked]: { kind, img } }, null, 2));
             evidence.log(name, '观察', '已登记「' + picked + '」的入口，下次由脚本打开');
           },

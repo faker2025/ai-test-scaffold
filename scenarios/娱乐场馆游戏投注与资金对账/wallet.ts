@@ -244,15 +244,16 @@ async function openKind(page: Page, kind: string) {
   await menu.getByText(kind, { exact: true }).click();
 }
 
-// 打开以前跑通过、由 AI 试玩记下的场馆。没有文字的卡片按图片路径找
+// 按名称打开没登记的场馆，没有文字的卡片按 AI 试玩记下的图片路径找。电子和 PP 电子一样从「全部场馆」进游戏列表
 export async function openCard(page: Page, kind: string, name: string, img?: string) {
   await openKind(page, kind);
   const entry = img ? page.locator(`img[src*=${JSON.stringify(img)}]`).filter({ visible: true }) : text(page, name);
   const all = text(page, '全部场馆');
   await expect(entry.or(all).first()).toBeVisible({ timeout: 15_000 });
-  if (!await entry.count() && await all.count() === 1) await all.click();
+  if ((kind === '电子' || !await entry.count()) && await all.count() === 1) await all.click();
   await expect(entry, '没有唯一找到场馆入口').toHaveCount(1, { timeout: 15_000 });
   await entry.click();
+  if (kind === '电子') await text(page, '请输入游戏名称').waitFor({ timeout: 15_000 });
 }
 
 // 打开场馆。PP 电子停在它自己的游戏列表，其余直接进入场馆
