@@ -33,6 +33,8 @@ const isPair = (parts: string[]) => parts.length === 2 && parts.every(Boolean) &
 function matchWindow(a: Attempt) {
   if (a.venue === 'EB真人' || a.venue === 'PP电子') return 60_000;
   if (a.venue === 'OP体育') return isPair(teams(a)) ? 60_000 : 5_000;
+  // 前台没拿到回执的体育、电竞单，没有受理时间，靠双方队名、金额和赔率认单
+  if (a.previewOdds !== undefined && a.before === undefined && isPair(teams(a))) return 60_000;
   if (a.venue === 'OP电竞' && a.status === 'booked' && a.review && a.ticket &&
       a.previewOdds !== undefined && isPair(teams(a))) return 60_000;
   return a.placedAt === undefined && (a.ticket || a.issue) ? 60_000 : 5_000;

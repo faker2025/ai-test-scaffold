@@ -48,7 +48,7 @@ export function reviewCandidate(attempts: readonly Attempt[], resolution: Resolu
   const late = old?.status === 'not-booked' && outcome === 'booked' && old.review && old.review.ref !== ref;
   // 逐笔核价后，汇总查询仍可能首次出现后台价差。是否已有 S6 凭证由 Journal 校验。
   const priceReview = old?.status === 'accepted' && old.previewOdds !== undefined && outcome === 'booked';
-  if ((!priceReview && (index !== attempts.length - 1 || (!late && old?.status !== 'pending'))) || !Number.isSafeInteger(at) ||
+  if ((!priceReview && !late && old?.status !== 'pending') || !Number.isSafeInteger(at) ||
       at < (old.review?.at ?? old.startAt ?? old.at)) throw Error('指定流水并非当前待核记录或复核时间无效');
   if (outcome === 'not-booked') {
     if (old.previewOdds !== undefined && old.before !== undefined) throw Error('有扣款回执，不可登记未入账');

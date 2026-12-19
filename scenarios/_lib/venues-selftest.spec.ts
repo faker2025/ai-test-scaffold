@@ -130,7 +130,7 @@ test('S5 钱包已清但 S6 超时，两个场景都必须等原单核齐，重�
     async () => ({ ...partial, matched: 1, summary: '只匹配首单' }), undefined,
     { now: () => j.attempts[1].at + 31 * 60_000, wait: async () => {} })).rejects.toThrow(/未逐笔匹配/);
   expect(() => j.confirmOrders(venue, partial)).toThrow(/未逐笔核齐/);
-  expect(read().outstanding).toBeUndefined();
+  expect(read().outstanding).toEqual([]);
   expect(read().unverifiedOrders).toHaveLength(2);
   expect(next).toThrow(/npm run scenario:venues -- --check 20261216-06/);
   expect(history).toThrow(/后台注单未核齐/);
@@ -231,17 +231,17 @@ test('进场中断不拦新轮次，原轮次仍标记钱包待核，人工登�
   const next = { ...p, run: '20261216-07' };
   Journal.open(root, p, 'mock').enter('OP彩票');
   const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
-  expect(check.outstanding).toBe('OP彩票');
+  expect(check.enteredAt('OP彩票')).toBeDefined();
   const confirmed = Journal.open(root, { ...p, mode: 'check', walletReviewed: 'OP彩票' }, 'mock');
   for (const ref of ['', 'other', 'QA-123456789']) expect(() => confirmed.confirmWallet('OP彩票', ref)).toThrow(/编号/);
-  expect(confirmed.outstanding).toBe('OP彩票');
+  expect(confirmed.enteredAt('OP彩票')).toBeDefined();
   confirmed.confirmWallet('OP彩票', 'QA-123');
   const wallet = join(confirmed.folder, 'wallet.jsonl');
   expect(JSON.parse(readFileSync(wallet, 'utf8').trim().split('\n').at(-1)!)).toMatchObject({ action: 'manual', ref: 'QA-123' });
   const fresh = Journal.open(root, next, 'mock');
   fresh.enter('OP彩票');
   fresh.reconciled('OP彩票');
-  expect(fresh.outstanding).toBeUndefined();
+  expect(fresh.outstanding).toEqual([]);
 });
 
 test('当场或查单复核后登记核清，同一场馆不重复登记', ({}, info) => {
@@ -250,12 +250,12 @@ test('当场或查单复核后登记核清，同一场馆不重复登记', ({}, 
   const run = Journal.open(root, p, 'mock');
   run.enter('OP彩票');
   const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
-  expect(Math.abs(Date.now() - check.enteredAt)).toBeLessThan(5000);
+  expect(Math.abs(Date.now() - check.enteredAt('OP彩票')!)).toBeLessThan(5000);
   expect(() => check.checkedWallet('OP体育')).toThrow();
   check.checkedWallet('OP彩票');
   expect(() => check.checkedWallet('OP彩票')).toThrow(/状态不符/);
   const next = Journal.open(root, { ...p, run: '20261216-07' }, 'mock');
-  expect(next.outstanding).toBeUndefined();
+  expect(next.outstanding).toEqual([]);
   expect(next.previousTail('OP彩票')).toBeUndefined();
 });
 
@@ -340,7 +340,7 @@ test('赔率变化、换局均零提交，离场核清后新场馆和新轮次�
   journal.confirmOrders('OP电竞', matched(journal.attempts.filter(needsQuery)));
   expect(Journal.open(root, { ...p, mode: 'check' }, 'mock').attempts.map(a => a.status))
     .toEqual(['not-submitted', 'not-submitted', 'accepted']);
-  expect(Journal.open(root, { ...p, run: '20261216-07' }, 'mock').outstanding).toBeUndefined();
+  expect(Journal.open(root, { ...p, run: '20261216-07' }, 'mock').outstanding).toEqual([]);
 });
 
 test('点击后中断仍待核，核实未入账、迟到更正、钱包复核、跨场馆解锁及审计回读', async ({ page }, info) => {
@@ -382,7 +382,7 @@ test('点击后中断仍待核，核实未入账、迟到更正、钱包复核�
   expect(readFileSync(join(j.folder, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).action))
     .toEqual(['submit', 'review', 'review']);
   read().confirmWallet('OP体育', 'QA-123');
-  expect(next().outstanding).toBeUndefined();
+  expect(next().outstanding).toEqual([]);
   expect(clicks).toBe(1);
 });
 
@@ -472,7 +472,7 @@ test('PP 两转都不查后台，统一查单后补记派彩，缺单或同额�
   for (const ledger of [check, read()]) {
     expect(ledger.attempts.map(a => a.payout)).toEqual([1.6, 1.45]);
     expect(ledger.unverifiedOrders).toEqual([]);
-    expect(ledger.outstanding).toBe('PP电子');
+    expect(ledger.enteredAt('PP电子')).toBeDefined();
   }
   // 再次查单沿用已记录的派彩，后台改变时要报出来
   expect(slotRows(read().attempts, rows).matched).toBe(2);
@@ -481,7 +481,7 @@ test('PP 两转都不查后台，统一查单后补记派彩，缺单或同额�
   expect(returnCleared({ ...total, returned: 95 }, { main: 95, game: 0 }, read().attempts)).toContain('相符');
   expect(() => returnCleared({ ...total, returned: 93 }, { main: 93, game: 0 }, read().attempts)).toThrow(/少/);
   check.checkedWallet('PP电子');
-  expect(read().outstanding).toBeUndefined();
+  expect(read().outstanding).toEqual([]);
 });
 
 test('PP 进场余额差 1 元以上零点击，多扣 1 元以上留待核并可按尾号核实', async ({ page }, info) => {
@@ -586,13 +586,13 @@ test('体育投注时不查后台，统一查单时核价。回执价差停在�
       expect(() => reviewCandidate([a], { index: 0, outcome: 'not-booked', ref: 'QA-789' }, a.at + 1800001)).toThrow(/扣款/);
       const candidate = reviewCandidate([a], resolution);
       check.resolve(resolution, candidate, matched([candidate]));
-      expect(check.outstanding).toBe(ctx.venue);
+      expect(check.enteredAt(ctx.venue)).toBeDefined();
       expect(Journal.open(root, { ...p, mode: 'check' }, 'mock').attempts[0].status).toBe('booked');
     }
   }
 });
 
-test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔率一致后自动结案，缺回执或价差仍待核', async ({}, info) => {
+test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔率一致后自动结案，缺前台回执也可以，价差仍待核', async ({}, info) => {
   const p = plan({ SCENARIO_VENUE_ONLY: 'OP电竞' });
   const ctx = { venue: 'OP电竞' as const };
   for (const receipt of [true, false]) {
@@ -606,11 +606,7 @@ test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔�
     const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
     const pending = check.settleable(ctx.venue);
     const rows = (a: Attempt, backend: number) => ({ ...matched([a]), oddsChecks: new Map([[a, { backend }]]) });
-    if (!receipt) {
-      expect(pending).toBeUndefined();
-      expect(() => check.settle(ctx.venue, rows(check.attempts[0], 2.13))).toThrow(/待核/);
-      continue;
-    }
+    expect(pending?.before).toBe(receipt ? 100 : undefined);
     expect(check.settleable('OP体育')).toBeUndefined();
     expect(() => check.settle(ctx.venue, matched([]))).toThrow(/核齐/);
     expect(() => check.settle(ctx.venue, rows(pending!, 2.1))).toThrow(/赔率/);
@@ -618,11 +614,44 @@ test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔�
     check.settle(ctx.venue, rows(pending!, 2.13));
     check.checkedWallet(ctx.venue);
     const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
-    expect(read.attempts[0]).toMatchObject({ status: 'accepted', backendOdds: 2.13, after: 98 });
+    expect(read.attempts[0]).toMatchObject({ status: 'accepted', backendOdds: 2.13, payout: 0 });
+    expect(read.attempts[0].after).toBe(receipt ? 98 : undefined);
     expect(read.unverifiedOrders).toEqual([]);
-    expect(read.outstanding).toBeUndefined();
+    expect(read.outstanding).toEqual([]);
     expect(Journal.assertHistoryClear(root, 'mock')).toHaveLength(1);
   }
+});
+
+test('一场有待核单时，收回余额后继续投下一场，核单后各自结案并核对钱包', async ({ page }, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'OP电竞,OP体育' });
+  const root = info.outputPath('waiting');
+  const j = Journal.open(root, p, 'mock');
+  const bet = (venue: 'OP电竞' | 'OP体育', fail: boolean) => playOnce(p, j, { venue, page, shot: async () => {} }, async c => {
+    const details = { event: '甲 vs 乙', before: 100, previewOdds: 2, oddsPolicy: venue === 'OP电竞' ? 'latest' as const : 'off' as const };
+    await c.submit(details, async () => {});
+    if (fail) throw Error('没有回执');
+    return { ...details, nativeBefore: 100, after: 100 - c.amount, receiptOdds: 2 };
+  });
+  j.enter('OP电竞');
+  await expect(bet('OP电竞', true)).rejects.toThrow(/回执/);
+  expect(() => j.enter('OP体育')).toThrow(/未核清/);
+  expect(() => j.checkedWallet('OP电竞')).toThrow(/未决/);
+  j.recovered('OP电竞');
+  await expect(bet('OP电竞', false)).rejects.toThrow(/未决/);
+  j.enter('OP体育');
+  await expect(bet('OP体育', false)).resolves.toMatchObject({ status: 'accepted' });
+  j.reconciled('OP体育');
+  const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+  expect(check.outstanding.map(([venue]) => venue)).toEqual(['OP电竞']);
+  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未决/);
+  const rows = (a: Attempt) => ({ ...matched([a]), oddsChecks: new Map([[a, { backend: 2 }]]) });
+  check.settle('OP电竞', rows(check.settleable('OP电竞')!));
+  check.checkedWallet('OP电竞');
+  check.confirmOrders('OP体育', rows(check.attempts[1]));
+  const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+  expect(read.attempts.map(a => a.status)).toEqual(['accepted', 'accepted']);
+  expect(read.outstanding).toEqual([]);
+  expect(Journal.assertHistoryClear(root, 'mock')).toHaveLength(1);
 });
 
 test('最新或任意赔率下本金固定，价格变化或手势结果不明只保留一次待核，流水重启后仍受保护', async ({ page }, info) => {
@@ -695,7 +724,7 @@ test('汇总查单才出现价差时可凭证据单独核实已受理单，不�
   expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
   const next = read();
   expect(next.attempts.map(a => a.status)).toEqual(['booked', 'accepted']);
-  expect(next.outstanding).toBeUndefined();
+  expect(next.outstanding).toEqual([]);
   expect(next.confirmOrders(venue, { ...matched(next.attempts), oddsChecks: new Map([[next.attempts[1], {}]]) })).toBe(1);
   expect(() => read().candidate({ ...resolution, index: 1, ticket: 'TEST12' })).toThrow(/已核实/);
   expect(() => Journal.assertHistoryClear(root, 'mock')).not.toThrow();
@@ -749,7 +778,7 @@ test('电竞原生尾数写入流水，延迟派彩跨轮不重算，同轮第�
     const loaded = Journal.open(root, { ...p, mode: 'check' }, 'mock');
     expect(loaded.previousTail(venue)).toBe(0.53);
     expect(loaded.attempts[0].nativeBefore).toBe(opening + 100);
-    expect(loaded.outstanding).toBeUndefined();
+    expect(loaded.outstanding).toEqual([]);
   }
 });
 

@@ -70,7 +70,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         plan.only = journal.header.only;
         requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在环境配置范围内');
       }
-      recheck = plan.mode === 'check' && !!journal?.outstanding && !plan.walletReviewed && !plan.resolution;
+      recheck = plan.mode === 'check' && !!journal?.outstanding.length && !plan.walletReviewed && !plan.resolution;
       // 预演和锁冲突不启动浏览器。后台经公司测试网络直连，前台沿用默认网络。
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
@@ -116,8 +116,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         evidence.log('S2 回收余额', done ? 'PASS' : 'WARN', done ? '各场馆余额均不到 1 元' : '未能确认全部收回，继续按各场馆进场前余额核对');
       });
     }
-    // PP 电子查到后台派彩才能核对钱包，放到最后，期间不再进其他场馆。
-    for (const venue of [...plan.only].sort((a, b) => Number(a === 'PP电子') - Number(b === 'PP电子'))) {
+    for (const venue of plan.only) {
       const shot = h5 && evidence.shot(h5, venue);
       let before: Wallet | undefined;
       let entry: Awaited<ReturnType<typeof enterVenue>> | undefined;
@@ -201,23 +200,26 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       if (entered) walletUnclear = true;
       await section(5, '离场与转账记录', entered, async () => {
         const list = attempts();
-        const awaitPayout = venue === 'PP电子' && list.length > 0;
+        // 有待核单，或派彩要等后台：先收回余额，后台核单后再核对钱包，不耽误后面的场馆
+        const pending = list.filter(a => a.status === 'pending').length;
+        if (pending || list.some(a => a.payout === undefined)) {
+          await leaveVenue(h5!, venue, before!, shot!).catch(() => {});
+          requireSafe(await recoverAll(h5!, venue), '已点一次「一键回收」，钱仍在场馆，请稍后重新查单');
+          journal!.recovered(venue);
+          walletUnclear = false;
+          return { status: pending ? 'WARN' : 'PASS', note: '余额已收回，' + (pending ? pending + ' 笔待核，' : '') + '钱包在后台核单后核对' };
+        }
         try {
           const result = await leaveVenue(h5!, venue, before!, shot!);
           evidence.log('CP5-2 ' + venue, '观察', (result.priorReturn ? '转入前已转回 ' + result.priorReturn + '，' : '') +
             '转入 ' + result.incoming + '，离场转回 ' + (result.returned ?? '未见') +
             '，离场主账户 ' + result.main + '，平台场馆余额 ' + result.game);
-          if (awaitPayout) return '已离场，钱包在后台查到派彩后核对';
           const { note, tail } = reconcileWallet(venue, before!, result, list, entry?.netDebit, entry?.game);
           journal!.reconciled(venue, tail);
           walletUnclear = false;
           return note;
         } catch (e) {
           const reason = safeReason(e);
-          if (awaitPayout) {
-            requireSafe(await recoverAll(h5!, venue), '已点一次「一键回收」，钱仍在场馆，请稍后重新查单');
-            return { status: 'WARN', note: '余额已收回，钱包在后台查到派彩后核对。离场时：' + reason };
-          }
           const { status, note } = await recheckWallet(venue, before!.at);
           walletUnclear = false;
           return { status, note: note + (status === 'PASS' ? '' : '。离场时：' + reason) };
@@ -226,7 +228,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       const fallback = plan.mode === 'date' || plan.mode === 'review' ? plan.run : localDay(before?.at ?? journal?.header.opened);
       jobs.push({ venue, fallback, attempts: attempts() });
     }
-    // 汇总复查按各笔真实投注时间筛选，包含跨日窗口。PP 电子查到派彩后补核钱包。
+    // 汇总复查按各笔真实投注时间筛选，包含跨日窗口。核清后补核等待中的钱包。
     const priceReview = candidate?.status === 'booked' && candidate.previewOdds !== undefined ? candidate : undefined;
     for (const job of jobs) {
       if (priceReview && !job.attempts.includes(priceReview)) {
@@ -239,15 +241,16 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
           const rows = await verify(admin, job.venue, job.fallback, job.attempts, evidence, pending, priceReview);
           if (rows && pending) {
             journal!.settle(job.venue, rows);
-            evidence.log('S6 ' + job.venue, '观察', '待核的一笔已有扣款回执，后台唯一匹配且赔率一致，已自动结案');
+            evidence.log('S6 ' + job.venue, '观察', '待核的一笔' + (pending.before === undefined ? '没有前台回执，' : '') + '后台唯一匹配且赔率一致，已自动结案');
           } else if (rows && journal && !priceReview) {
             const saved = journal.confirmOrders(job.venue, rows);
             if (saved) evidence.log('S6 ' + job.venue, '观察', '本机已记录 ' + saved + ' 笔受理单的后台核实结果');
           }
           if (candidate && job.attempts.includes(candidate)) reviewRows = rows;
-          if (write && job.venue === 'PP电子' && journal!.outstanding === 'PP电子') {
-            const { status, note } = await recheckWallet('PP电子', journal!.enteredAt);
-            evidence.log('S5 PP电子 钱包', status, note);
+          const enteredAt = write ? journal!.enteredAt(job.venue) : undefined;
+          if (enteredAt !== undefined) {
+            const { status, note } = await recheckWallet(job.venue, enteredAt);
+            evidence.log('S5 ' + job.venue + ' 钱包', status, note);
           }
           evidence.log('CP6-1 ' + job.venue, 'PASS', '场馆、投注日和会员均已核对');
         } catch (e) {
@@ -267,18 +270,19 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         (candidate.status === 'booked' ? ' 人工核实已入账' : ' 人工核实未入账') + '，追加结案记录 ' + plan.resolution.ref);
     }
     if (plan.walletReviewed) {
-      requireSafe(plan.mode === 'check' && journal?.outstanding === plan.walletReviewed && plan.walletRef, '需先核对原场馆和原轮次及凭证');
+      requireSafe(plan.mode === 'check' && journal?.enteredAt(plan.walletReviewed) !== undefined && plan.walletRef, '需先核对原场馆和原轮次及凭证');
       journal.confirmWallet(plan.walletReviewed, plan.walletRef);
       evidence.log('S5 ' + plan.walletReviewed, '观察', '按本次人工确认登记钱包已复核，证据 ' + plan.walletRef);
-    } else if (recheck && journal?.outstanding && h5) {
-      const venue = journal.outstanding;
-      try {
-        const { status, note } = await recheckWallet(venue, journal.enteredAt);
-        evidence.log('S5 ' + venue, status, note);
-      } catch (e) {
-        await evidence.failed(h5, '5', venue);
-        evidence.log('S5 ' + venue, 'BLOCKED', safeReason(e));
-        throw e;
+    } else if (recheck && journal && h5) {
+      for (const [venue, at] of journal.outstanding) {
+        try {
+          const { status, note } = await recheckWallet(venue, at);
+          evidence.log('S5 ' + venue, status, note);
+        } catch (e) {
+          await evidence.failed(h5, '5', venue);
+          evidence.log('S5 ' + venue, 'BLOCKED', safeReason(e));
+          throw e;
+        }
       }
     }
   } catch (e) {

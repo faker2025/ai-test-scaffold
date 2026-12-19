@@ -285,6 +285,28 @@ async function slip(f: Frame, s: Sport, match: Match) {
   return { balance, section, odds };
 }
 
+// 页面上已输入的单注金额
+async function stakeOf(f: Frame, s: Sport) {
+  return num(s === 'OP体育' ? await f.locator('input.match-fund:visible').inputValue()
+    : s === 'EB体育' ? await ebStake(f)
+    : /总投注额[:：]?([\d,.]+)/.exec(compact(await body(f)))?.[1]);
+}
+
+// 连点太快会漏掉后一位。每点一位都等金额更新，金额没变才再点一次。这里只输入金额，不涉及提交。
+async function typeAmount(f: Frame, s: Sport, amount: number, key: (digit: string) => Locator) {
+  let typed = '';
+  for (const digit of String(amount)) {
+    const want = Number(typed + digit);
+    const shown = () => expect.poll(() => stakeOf(f, s), { timeout: 2500 }).toBe(want).then(() => true, () => false);
+    await choose(f, key(digit));
+    if (!await shown() && (await stakeOf(f, s) || 0) === Number(typed)) {
+      await choose(f, key(digit));
+      await shown();
+    }
+    typed += digit;
+  }
+}
+
 async function amountEntry(f: Frame, s: Sport, amount: number) {
   const fund = f.locator('input.match-fund:visible');
   if (s !== 'OP电竞') {
@@ -317,7 +339,7 @@ async function amountEntry(f: Frame, s: Sport, amount: number) {
     const key = (digit: string) => board.getByText(digit, { exact: true }).filter({visible: true});
     const counts = await Promise.all(Array.from('0123456789', digit => key(digit).count()));
     check(await board.count() === 1 && counts.every(n => n === 1), '电竞数字键盘缺失或有重复');
-    for (const digit of String(amount)) await choose(f, key(digit));
+    await typeAmount(f, s, amount, key);
     return;
   }
   let keyboard = text(f, '最大');
@@ -328,7 +350,7 @@ async function amountEntry(f: Frame, s: Sport, amount: number) {
       ? keyboard.locator('.nonebox4-fourth-num-sun:visible').filter({hasText: /^\s*\d\s*$/})
       : keyboard.getByText(/^\s*\d\s*$/).filter({visible: true});
     if (await keys.count() !== 10 || new Set((await keys.allInnerTexts()).map(d => d.trim())).size !== 10) continue;
-    for (const digit of String(amount)) await choose(f, keys.filter({ hasText: new RegExp('^\\s*' + digit + '\\s*$') }));
+    await typeAmount(f, s, amount, digit => keys.filter({ hasText: new RegExp('^\\s*' + digit + '\\s*$') }));
     return;
   }
   throw new Error('无法唯一识别单注数字键盘');
@@ -442,9 +464,10 @@ async function sportsReceipt(f: Frame, s: 'OP体育' | 'EB体育', event: string
 }
 
 async function esportsReceipt(f: Frame, ctx: PlayContext, event: string, submitted: number, before: number, balanceOf: typeof readGameBalance) {
-  await expect(options.OP电竞.submit(f)).toBeHidden();
-  await text(f, '注单').click();
-  await text(f, '未结算').click();
+  await expect(options.OP电竞.submit(f), '已点确认投注，投注栏 15 秒内没有关闭').toBeHidden({ timeout: 15_000 });
+  for (const word of ['注单', '未结算']) {
+    await text(f, word).click().catch(() => { throw Error('已点确认投注，打不开「' + word + '」'); });
+  }
   let id: string | undefined;
   let receiptOdds: number | undefined;
   let placedAt = NaN;

@@ -135,7 +135,7 @@ type Entry = { action: 'submit' | 'start' | 'accept' | 'skip' | 'observe'; index
 type ReviewEntry = { action: 'review'; at: number; resolution: Resolution };
 type VerifiedEntry = { action: 'verified'; at: number; venue: Venue; indices: number[]; payouts?: number[] };
 type Tail = { opening: number; closing: number };
-type WalletEntry = { action: 'enter' | 'reconciled' | 'manual' | 'checked'; venue: Venue; at: number; tail?: Tail; ref?: string };
+type WalletEntry = { action: 'enter' | 'recovered' | 'reconciled' | 'manual' | 'checked'; venue: Venue; at: number; tail?: Tail; ref?: string };
 
 function readHeader(root: string, run: string): History {
   const header: History = JSON.parse(readFileSync(path.join(root, run, 'plan.json'), 'utf8'));
@@ -169,13 +169,17 @@ export class Journal {
   private readonly verified = new Set<number>();
   private active?: Venue;
   private activeAt = 0;
+  // 余额已收回，等后台核单后再核对钱包的场馆，值为进场时间
+  private readonly waiting = new Map<Venue, number>();
   private readonly tails = new Map<Venue, { at: number; amount?: number }>();
   private lastSlotAt?: number;
   private tailMismatch = false;
   private readonly entered = new Set<Venue>();
   private constructor(readonly folder: string, readonly header: History, private readonly checking: boolean) {}
-  get outstanding() { return this.active; }
-  get enteredAt() { return this.activeAt; }
+  get outstanding(): [Venue, number][] {
+    return [...this.waiting, ...(this.active ? [[this.active, this.activeAt] as [Venue, number]] : [])];
+  }
+  enteredAt(venue: Venue) { return this.outstanding.find(([v]) => v === venue)?.[1]; }
   get unverifiedOrders() {
     return this.attempts.filter((a, index) => a.status === 'accepted' && !this.verified.has(index));
   }
@@ -234,7 +238,7 @@ export class Journal {
         }
       }
       // 钱包没核清的轮次不留尾款，下次进场按页面余额重新读取
-      if (history.active) history.tails.set(history.active, { at: history.activeAt });
+      for (const [venue, at] of history.outstanding) history.tails.set(venue, { at });
       for (const [venue, tail] of history.tails) {
         if (tail.at >= (journal.tails.get(venue)?.at ?? 0)) journal.tails.set(venue, tail);
       }
@@ -278,11 +282,9 @@ export class Journal {
     return indices.length;
   }
 
-  // 体育、电竞已有扣款回执但投注时未查到后台注单的末笔。
+  // 投注时没核清的体育、电竞单。缺前台回执也可以，凭后台唯一注单和赔率结案。
   settleable(venue: Venue) {
-    const last = this.attempts.at(-1);
-    return last?.venue === venue && last.status === 'pending' && last.previewOdds !== undefined &&
-      last.before !== undefined ? last : undefined;
+    return this.attempts.find(a => a.venue === venue && a.status === 'pending' && a.previewOdds !== undefined);
   }
 
   // 补查到唯一匹配后，按投注时的同一标准受理并核销，不需要人工结案。
@@ -291,7 +293,7 @@ export class Journal {
     requireSafe(pending, '没有可自动结案的待核流水');
     const earlier = this.unverifiedIndices(venue).map(i => this.attempts[i]);
     requireSafe(ordersVerified([...earlier, pending], rows, pending), '场馆后台注单未逐笔核齐');
-    this.apply({ action: 'accept', index: this.attempts.length - 1, value: { ...pending, status: 'accepted',
+    this.apply({ action: 'accept', index: this.attempts.indexOf(pending), value: { ...pending, payout: 0, status: 'accepted',
       backendOdds: rows.oddsChecks?.get(pending)?.backend } }, true);
     this.applyVerified({ action: 'verified', venue, indices: this.unverifiedIndices(venue), at: Date.now() }, true);
   }
@@ -323,6 +325,9 @@ export class Journal {
   // 余额已收回，并按转账记录复核过，差异写在执行记录。尾款按未知处理，下轮重新读取
   checkedWallet(venue: Venue) { this.wallet({ action: 'checked', venue, at: Date.now() }, true); }
 
+  // 有待核单或等派彩时，余额收回后先放行下一场，后台核单后再核对钱包
+  recovered(venue: Venue) { this.wallet({ action: 'recovered', venue, at: Date.now() }, true); }
+
   private wallet(entry: WalletEntry, save: boolean) {
     const { action, venue, at, tail } = entry;
     // 历史 manual 无编号时可读取，任何新增登记必须提供脱敏凭证。
@@ -332,8 +337,11 @@ export class Journal {
       (!save || action === 'checked' || (action === 'manual') === this.checking), '钱包场馆或操作模式不符');
     if (action === 'enter') {
       requireSafe(!this.active && !this.entered.has(venue), '钱包未核清或场馆已进入');
+      this.tailMismatch = false;
+    } else if (action === 'recovered') {
+      requireSafe(this.active === venue, '钱包状态不符');
     } else {
-      requireSafe((action === 'reconciled' || action === 'manual' || action === 'checked') && this.active === venue &&
+      requireSafe((action === 'reconciled' || action === 'manual' || action === 'checked') && this.enteredAt(venue) !== undefined &&
         !this.attempts.some(a => a.venue === venue && a.status === 'pending'), '钱包状态不符或存在未决提交');
     }
     requireSafe(!this.tailMismatch || action !== 'reconciled', '期初尾款不符，请单独人工复核钱包');
@@ -345,10 +353,16 @@ export class Journal {
         Number.isFinite(tail.closing) && tail.closing >= 0 && tail.closing < 1, '尾款异常');
     }
     if (save) appendFileSync(path.join(this.folder, 'wallet.jsonl'), JSON.stringify(entry) + '\n', { flush: true });
-    if (carries && (tail || action === 'manual' || action === 'checked')) this.tails.set(venue, { at, amount: tail?.closing });
+    if (carries && (tail || action === 'manual' || action === 'checked' || action === 'recovered')) this.tails.set(venue, { at, amount: tail?.closing });
     this.entered.add(venue);
-    this.active = action === 'enter' ? venue : undefined;
-    this.activeAt = at;
+    if (action === 'enter') {
+      this.active = venue;
+      this.activeAt = at;
+      return;
+    }
+    if (action === 'recovered') this.waiting.set(venue, this.activeAt);
+    else this.waiting.delete(venue);
+    if (this.active === venue) this.active = undefined;
   }
 
   record(action: Entry['action'], index: number, value: Attempt) {
@@ -364,7 +378,7 @@ export class Journal {
 
   resolve(resolution: Resolution, candidate: Attempt, rows: Matches) {
     const priceReview = this.attempts[resolution.index]?.status === 'accepted';
-    requireSafe(this.checking && candidate.review && (priceReview || !this.header.walletVersion || this.active === candidate.venue),
+    requireSafe(this.checking && candidate.review && (priceReview || !this.header.walletVersion || this.enteredAt(candidate.venue) !== undefined),
       '仅允许在原轮次复核待核场馆');
     if (priceReview) requireSafe(rows.oddsChecks?.get(candidate)?.issue,
       '已受理的注单仅在后台核价异常时允许单独人工复核，其余请用 --check 核单');
@@ -406,12 +420,11 @@ export class Journal {
     if (action === 'submit' || action === 'skip') {
       requireSafe(!priced || action === 'submit' && a.before === undefined && a.receiptOdds === undefined &&
         a.backendOdds === undefined, error);
-      requireSafe(index === this.attempts.length && this.attempts.every(item => item.status === 'accepted' ||
-        (item.status === 'not-submitted' && item.venue !== venue)) &&
+      requireSafe(index === this.attempts.length && previous.every(item => item.status === 'accepted') &&
         status === (action === 'skip' ? 'not-submitted' : 'pending') &&
         startAt === undefined && amount === amounts(this.header, venue)[previous.length], error);
     } else {
-      requireSafe(index === this.attempts.length - 1 && old?.status === 'pending' && old.venue === venue &&
+      requireSafe(old?.status === 'pending' && old.venue === venue &&
         old.at === at && old.amount === amount && old.event === event && old.nativeBefore === a.nativeBefore &&
         old.previewOdds === a.previewOdds && old.oddsPolicy === a.oddsPolicy && old.submissionKind === a.submissionKind, error);
       if (action === 'start') {
@@ -430,7 +443,11 @@ export class Journal {
       } else {
         requireSafe(action === 'accept' && status === 'accepted' && old.startAt === startAt &&
           (venue !== 'OP彩票' || !!startAt), error);
-        if (priced) {
+        if (priced && old.before === undefined) {
+          // 没有前台回执，后台赔率必须与预览一致
+          requireSafe(a.before === undefined && a.after === undefined && a.backendOdds !== undefined && a.payout === 0 && !a.slotBalance, error);
+          confirmPrice(a, a.backendOdds);
+        } else if (priced) {
           requireSafe(old.before !== undefined && old.before === a.before && old.after === a.after &&
             old.ticket === a.ticket && old.receiptOdds === a.receiptOdds && old.placedAt === a.placedAt &&
             old.payout === a.payout, error);
@@ -452,8 +469,8 @@ export class Journal {
           if (venue === 'PP电子' && old.before !== undefined) {
             requireSafe(old.before === a.before && old.after === a.after && old.payout === a.payout, error);
           }
-          validateReceipt(venue, amount, a, previous);
-          if (a.nativeBefore !== undefined) {
+          if (!priced || old.before !== undefined) validateReceipt(venue, amount, a, previous);
+          if (a.nativeBefore !== undefined && old.before !== undefined) {
             requireSafe(isSports(venue), error);
             sportsAfter(a.nativeBefore, a);
           }

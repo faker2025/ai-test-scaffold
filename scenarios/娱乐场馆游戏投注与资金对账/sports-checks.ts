@@ -64,7 +64,9 @@ const fixture = String.raw`
       '<div class="bet-info"><button class="btn-submit home-btn-gray" onclick="commit()">'+
       (es?'  确认投注  ':'投注')+'</button><div id="win">'+(es?'总投注额 0.000 最高可赢 0.000':'可赢金额 0.00')+'</div></div>';
   }
+  let drops = 0;
   function digit(n) {
+    if (n === 0 && drops-- > 0) return;
     stake+=n;
     document.querySelector('.btn-submit').className='btn-submit home-btn-blue';
     if(op) document.querySelector('input.match-fund').value=stake;
@@ -185,6 +187,19 @@ export async function checkSports(page: Page) {
           expect(submissions).toBe(2);
           expect(await current.evaluate('clicks')).toBe(0);
         }
+      }
+    }
+    if (venue === 'OP体育') {
+      // 第二位漏掉一次会补点。一直输不进去时停下，不提交。
+      for (const drops of [1, 9]) {
+        await page.setContent('<iframe data-venue="OP体育" width="330" height="570"></iframe>');
+        const slow = page.frames().find(f => f.parentFrame() === page.mainFrame())!;
+        await slow.setContent(fixture);
+        await slow.evaluate('drops=' + drops);
+        const play = prepareSports({ ...ctx, amount: 10, previous: [] }, balance);
+        if (drops === 1) await expect(play).resolves.toMatchObject({ odds });
+        else await expect(play).rejects.toThrow('投注金额应为 10，页面为 1');
+        expect(await slow.evaluate('clicks')).toBe(0);
       }
     }
     if (venue === 'EB体育') {
