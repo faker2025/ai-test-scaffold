@@ -229,7 +229,7 @@ export async function readGameBalance(page: Page): Promise<number> {
   return game;
 }
 
-async function selectGame(page: Page, venue: Venue) {
+async function openKind(page: Page, kind: string) {
   await mine(page);
   await text(page, '娱乐').click();
   await text(page, '大厅').first().waitFor();
@@ -241,25 +241,46 @@ async function selectGame(page: Page, venue: Venue) {
   if (await skip.isVisible()) await skip.click();
   // 「体育」在底部导航也存在，定位到与大厅、彩票同组的分类。
   const menu = text(page, '大厅').first().locator('xpath=ancestor::*[.//*[normalize-space(.)="彩票"]][1]');
+  await menu.getByText(kind, { exact: true }).click();
+}
+
+// 打开以前跑通过、由 AI 试玩记下的场馆。没有文字的卡片按图片路径找
+export async function openCard(page: Page, kind: string, name: string, img?: string) {
+  await openKind(page, kind);
+  const entry = img ? page.locator(`img[src*=${JSON.stringify(img)}]`).filter({ visible: true }) : text(page, name);
+  const all = text(page, '全部场馆');
+  await expect(entry.or(all).first()).toBeVisible({ timeout: 15_000 });
+  if (!await entry.count() && await all.count() === 1) await all.click();
+  await expect(entry, '没有唯一找到场馆入口').toHaveCount(1, { timeout: 15_000 });
+  await entry.click();
+}
+
+// 打开场馆。PP 电子停在它自己的游戏列表，其余直接进入场馆
+export async function openVenue(page: Page, venue: Venue) {
   const group = venue.slice(-2);
-  await menu.getByText(group, { exact: true }).click();
+  await openKind(page, group);
   if (venue === 'PP电子') {
     await text(page, '全部场馆').click();
     await text(page, 'PP电子').click();
     const search = text(page, '请输入游戏名称');
     await search.waitFor();
     await search.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await card(page, '小丑珠宝');
-    await text(page, '游戏详情').waitFor();
-    await expect(text(page, '小丑珠宝').first()).toBeVisible();
-    await expect(text(page, 'PP电子').first()).toBeVisible();
-    await text(page, '真钱游戏').click();
   } else if (venue === 'OP体育' || venue === 'EB体育' || venue === 'OP电竞') {
     await text(page, group === '体育' ? '体育赛事' : '电子竞技').first().waitFor();
     await card(page, venue);
   } else {
     await text(page, venue).click();
   }
+}
+
+async function selectGame(page: Page, venue: Venue) {
+  await openVenue(page, venue);
+  if (venue !== 'PP电子') return;
+  await card(page, '小丑珠宝');
+  await text(page, '游戏详情').waitFor();
+  await expect(text(page, '小丑珠宝').first()).toBeVisible();
+  await expect(text(page, 'PP电子').first()).toBeVisible();
+  await text(page, '真钱游戏').click();
 }
 
 async function card(page: Page, name: 'OP体育' | 'EB体育' | 'OP电竞' | '小丑珠宝') {

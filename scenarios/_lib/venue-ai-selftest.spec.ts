@@ -10,7 +10,9 @@ const game = `<body style="margin:0"><button id=a style="position:absolute;left:
 <div style="position:absolute;left:10px;top:100px">单注 4.00</div>
 <button id=go style="position:absolute;left:10px;top:200px;width:120px;height:40px">确认投注 4.00</button>
 <script>window.hits=[];for(const b of document.querySelectorAll('button'))b.onclick=()=>hits.push(b.id)</script>`;
-const page0 = `<body style="margin:0"><button style="position:absolute;left:0;top:0;width:80px;height:40px">充值</button>
+// 顶栏标题含全部名称，供不测标题的用例通过核对
+const page0 = `<body style="margin:0"><div style="position:absolute;left:150px;top:0">PP电子甲游戏乙游戏新体育</div>
+<div style="position:absolute;left:150px;top:30px">全屏</div><button style="position:absolute;left:0;top:0;width:80px;height:40px">充值</button>
 <iframe style="position:absolute;left:0;top:100px;width:393px;height:500px;border:0" srcdoc='${game.replace(/'/g, '&#39;')}'></iframe>`;
 
 function ai(actions: (Action | undefined)[]) {
@@ -92,9 +94,76 @@ test('游戏有问题、AI 没有回应、步数用完都会结束并留下原�
   await page.setContent(page0);
   const run = (actions: (Action | undefined)[], maxSteps = 5) => playVenue(page, 'PP电子', { bridge: ai(actions), count: 1, limit: 10,
     skip: [], settle: 0, maxSteps, shot: async l => l + '.png', log: () => {}, record: () => {} });
-  expect(await run([{ do: 'problem', reason: '游戏维护中' }])).toMatchObject({ problem: '游戏维护中', picture: 'problem.png' });
+  const broken: Action = { do: 'problem', reason: '游戏维护中' };
+  expect(await run([broken, broken])).toMatchObject({ problem: '游戏维护中', picture: 'problem.png' });
   expect(await run([undefined])).toMatchObject({ silent: true });
   expect((await run([{ do: 'wait', seconds: 1 }, { do: 'hack' } as never], 2)).problem).toContain('2 步');
+});
+
+test('进错场馆不能抽也不能投，第一次报问题先由脚本重新进场', async ({ page }) => {
+  const open = (title: string) => page.setContent(`<body style="margin:0"><div style="height:60px">${title}</div>
+    <div style="height:30px">全屏</div><button style="width:100px;height:40px" onclick="window.hits=(window.hits||0)+1">甲桌</button>`);
+  await page.setContent('<div>IM体育 维护</div>');
+  let entered = 0;
+  const bridge = ai([
+    { do: 'pick', options: [{ name: 'Choice真人', x: 50, y: 10 }] },  // 还在平台页
+    { do: 'problem', reason: '维护' },                              // 脚本重新进场，这次进错了
+    { do: 'pick', options: [{ name: '甲桌', x: 50, y: 110 }] },
+    { do: 'problem', reason: '还是不行' }]);
+  const visit = await playVenue(page, 'EB真人', { bridge, count: 1, limit: 20, skip: [], settle: 0, random: () => 0,
+    opener: () => async () => { if (++entered === 1) throw Error('卡片没找到'); await open('Choice真人'); },
+    shot: async l => l + '.png', log: () => {}, record: () => {} });
+  expect(entered).toBe(2);
+  expect(visit).toMatchObject({ picks: [], bets: [], problem: '还是不行' });
+  for (const [i, why] of [[0, '卡片没找到'], [1, '还没进入 EB真人'], [2, '先重试一次'], [2, '当前游戏页标题：Choice真人'], [3, '不是 EB真人']] as const) {
+    expect(bridge.asked[i]).toContain(why);
+  }
+  expect(await page.evaluate('window.hits')).toBeUndefined();
+  await open('EB真人');
+  const right = await playVenue(page, 'EB真人', { bridge: ai([{ do: 'pick', options: [{ name: '甲桌', x: 50, y: 110 }] }, undefined]),
+    count: 1, limit: 20, skip: [], settle: 0, random: () => 0, shot: async l => l + '.png', log: () => {}, record: () => {} });
+  expect(right.picks).toEqual(['甲桌']);
+});
+
+test('没登记的场馆：清单写出图片卡片和维护归属，标题核对后才能投，并记下入口', async ({ page }) => {
+  await page.route('**/*', r => r.request().url().endsWith('.png') ? r.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="80"/>' }) : r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<body style="margin:0">
+    <div style="position:absolute;left:0;top:0"><img src="/images/menu/sports/im_1.png" width=150 height=80><b style="position:absolute;left:50px;top:55px">维护</b></div>
+    <img src="/images/menu/sports/ai_1.png" width=150 height=80 style="position:absolute;left:200px;top:0" onclick="go()">
+    <script>function go(){document.body.innerHTML='<div>'+(window.title0||'AI体育')+'</div><div>全屏</div><button style="position:absolute;left:0;top:100px;width:150px;height:40px" onclick="hits=(window.hits||0)+1">甲 vs 上海体育 5</button>'}</script>` }));
+  await page.goto('http://h5.test/');
+  await page.waitForFunction('[...document.images].every(i => i.complete)');
+  const texts = (await visibleItems(page)).map(i => i.text);
+  expect(texts).toEqual(expect.arrayContaining(['维护（只属于这张卡片：[图片] sports/im_1.png）', '[图片] sports/ai_1.png']));
+  const learned: unknown[] = [];
+  const play = (actions: (Action | undefined)[], opener?: () => () => Promise<void>) => {
+    const bridge = ai(actions);
+    return playVenue(page, '', { bridge, kind: '体育', count: 1, limit: 20, skip: [], settle: 0, random: () => 0, opener,
+      learned: (...a) => learned.push(a), shot: async l => l + '.png', log: () => {}, record: () => {} }).then(visit => ({ visit, bridge }));
+  };
+  const card = { name: 'AI体育', x: 275, y: 40 }, match = { name: '甲 vs 上海体育', x: 60, y: 120 };
+  const bet: Action = { do: 'bet', stake: 5, x: 60, y: 120 };
+  const steps: Action[] = [{ do: 'venue', options: [card] }, { do: 'pick', options: [match] }, bet, { do: 'finish' }];
+  expect((await play([...steps])).visit.bets).toHaveLength(1);
+  expect(learned).toEqual([['AI体育', '体育', '/images/menu/sports/ai_1.png']]);
+  // 标题不符，不许抽
+  await page.goto('http://h5.test/');
+  await page.evaluate("window.title0='IM体育'");
+  const wrong = await play([steps[0], steps[1], undefined]);
+  expect(wrong.bridge.asked[2]).toContain('现在打开的是「IM体育」，不是 AI体育');
+  // 记过入口的由脚本打开，不点 AI 给的坐标
+  await page.goto('http://h5.test/');
+  let opened = 0;
+  await play([{ do: 'venue', options: [{ ...card, x: 1, y: 1 }] }, undefined], () => async () => { opened++; });
+  expect(opened).toBe(1);
+  // 电子：列表页不能把场馆当游戏，进游戏后标题要和抽中的游戏一致
+  await page.goto('http://h5.test/');
+  const slot = ai([{ do: 'pick', options: [{ name: 'PG电子', x: 275, y: 40 }] }, { do: 'pick', options: [{ name: '财神', x: 275, y: 40 }] }, bet, undefined]);
+  const visit = await playVenue(page, 'JILI电子', { bridge: slot, count: 1, limit: 20, skip: [], settle: 0, random: () => 0,
+    shot: async l => l + '.png', log: () => {}, record: () => {} });
+  expect(slot.asked[1]).toContain('像是场馆');
+  expect(slot.asked[3]).toContain('不是 财神');
+  expect(visit.bets).toEqual([]);
 });
 
 test('后台按金额和时间认单，漏单和多出的注单都要报', () => {

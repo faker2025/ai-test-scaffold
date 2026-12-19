@@ -1,6 +1,6 @@
 // AI 随机试玩入口，由 scripts/venue-ai.py 启动。不带参数时跳过，不影响回归脚本。
 import { test, type Browser } from '@playwright/test';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openBrowser } from '../_lib/browser';
 import { loginAdmin } from '../_lib/admin-login';
@@ -13,7 +13,7 @@ import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
 import { pollVenues } from './verify';
-import { baseline, loginMember, recoverAll } from './wallet';
+import { baseline, loginMember, openCard, openVenue, recoverAll } from './wallet';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.describe.configure({ retries: 0 });
@@ -49,7 +49,7 @@ function chooseJobs(): Job[] {
 }
 
 // AI 照页面读到的名称，可能少写类型，如电子类型下的「PP」
-const registered = ({ kind, venue }: Visit) => {
+const registered = ({ kind, venue }: Pick<Visit, 'kind' | 'venue'>) => {
   const name = venue.replace(/\s+/g, '').toUpperCase();
   return venues.find(v => v === name || !!kind && v === name + kind);
 };
@@ -83,6 +83,8 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
     release = await lockRun([member, process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME || member]);
     const root = path.join(ledgerRoot(process.env), 'ai-runs');
     const ledger = path.join(root, run + '.jsonl');
+    const cardFile = path.join(root, 'venues-' + env('TESTENV_NAME') + '.json');
+    const cards = (): Record<string, { kind: string; img?: string }> => existsSync(cardFile) ? JSON.parse(readFileSync(cardFile, 'utf8')) : {};
     const save = (entry: object) => appendFileSync(ledger, JSON.stringify(entry) + '\n', { flush: true });
 
     if (mode === 'check') {
@@ -126,6 +128,17 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           bridge, count, limit, real, kind, game, skip: list('SCENARIO_VENUE_SKIP'),
           skipVenues: kind === '体育' && !reviewed ? ['EB'] : [],
           chose: picked => save({ venue: picked }),
+          opener: picked => {
+            const known = registered({ kind, venue: picked });
+            const card = cards()[picked];
+            return known ? () => openVenue(h5, known) : card && (() => openCard(h5, card.kind, picked, card.img));
+          },
+          // 投出第一笔说明场馆进对了，记下入口，下次由脚本打开
+          learned: (picked, kind, img) => {
+            if (registered({ kind, venue: picked })) return;
+            writeFileSync(cardFile, JSON.stringify({ ...cards(), [picked]: { kind, img } }, null, 2));
+            evidence.log(name, '观察', '已登记「' + picked + '」的入口，下次由脚本打开');
+          },
           shot: async label => {
             await evidence.shot(h5, kind ?? wallet)(label);
             return info.outputPath(evidence.pictures.at(-1)!);
