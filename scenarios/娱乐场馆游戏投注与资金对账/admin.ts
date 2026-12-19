@@ -205,7 +205,7 @@ export function matchOrders(venue: Venue, member: string, day: string | readonly
     if (candidates.length !== 1 || hits.has(candidates[0].id)) continue;
     const { id, row } = candidates[0];
     if (kind === '电子' && slotOwners.get(id) !== 1) continue;
-    const verifyPayout = kind === '电子' ? a.status === 'accepted' :
+    const verifyPayout = kind === '电子' ? a.status === 'accepted' && a.payout !== undefined :
       (kind === '真人' || kind === '彩票') && a.payout !== undefined && a.status !== 'booked';
     const payout = verifyPayout || reportPayout ? money(get(row, /^派彩(?:金额)?$/)) : 0;
     if (kind === '电子') {

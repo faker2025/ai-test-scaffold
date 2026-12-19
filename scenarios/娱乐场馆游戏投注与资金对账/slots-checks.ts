@@ -102,12 +102,12 @@ export async function checkSlots(page: Page) {
       assert.equal(submits, 1);
       assert.equal(await page.evaluate('window.spins'), 1);
     }
-    const prior = { venue: 'PP电子', at: Date.now() - 125_000, amount: 4, status: 'accepted', after: 49.99 } as const;
+    const prior = { venue: 'PP电子', at: Date.now() - 125_000, amount: 4, status: 'accepted', after: 48.99 } as const;
     await assert.rejects(run('46.00', undefined, [prior]), /与上次不一致/);
     assert.equal(submits, 0);
     assert.equal(await page.evaluate('window.spins'), 0);
-    // 上次弹窗能看到 50.60，这次只显示 50.00。以已核实的后台结余识别两次显示。
-    await run('46.00', undefined, [{ ...prior, after: 50.60, slotBalance: { before: 53, after: 50.60 } }]);
+    // 上次弹窗能看到 50.60，这次只显示 50.00。相差不到 1 元视为同一余额。
+    await run('46.00', undefined, [{ ...prior, after: 50.60 }]);
     assert.equal(submits, 1);
     await assert.rejects(playSlots({ page, amount: 4, venue: 'PP电子', previous: [], previousSlotAt: Date.now() + 30000,
       shot: async () => {}, submit: async () => assert.fail('不应旋转'), startOnce: async () => assert.fail('不应开奖'),

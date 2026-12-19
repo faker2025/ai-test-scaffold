@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { checkWallet } from '../娱乐场馆游戏投注与资金对账/wallet-checks';
 import { checkVerify } from '../娱乐场馆游戏投注与资金对账/verify-checks';
-import { reconcileWallet } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { reconcileWallet, returnCleared } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { checkEbSlidingPanel, checkSports } from '../娱乐场馆游戏投注与资金对账/sports-checks';
 import { checkEbSubmission } from '../娱乐场馆游戏投注与资金对账/eb-submit-checks';
 import { checkLiveSelection } from '../娱乐场馆游戏投注与资金对账/live-checks';
@@ -439,164 +439,120 @@ test('彩票尾款跨轮留存，进场余额与转入差 1 元以上时首笔�
   expect(Journal.open(root, { ...next, run: '20261216-08' }, 'mock').previousTail('OP彩票')).toBeUndefined();
 });
 
-test('PP 派彩逐笔核验后受理，冲突保留待核和原余额，人工按唯一尾号核实', async ({ page }, info) => {
+const slotRows = (attempts: readonly Attempt[], rows: [number, string, string][]) => matchOrders('PP电子', 'mock',
+  [...new Set(rows.map(r => localDay(r[0])))], attempts,
+  ['游戏场馆', '平台/会员', '投注ID/IP', '游戏id-游戏名称', '投注时间', '投注金额', '派彩金额'],
+  rows.map(([at, id, payout]) => ['PP电子', 'mock', id, 'vs5joker - 小丑珠宝', localTime(at), '4', payout]));
+
+test('PP 两转都不查后台，统一查单后补记派彩，缺单或同额多单不算核实', async ({ page }, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' }), root = info.outputPath('pp-double');
+  const j = Journal.open(root, p, 'mock');
+  const read = () => Journal.open(root, { ...p, mode: 'check' }, 'mock');
+  j.enter('PP电子');
+  // 先放入一笔 125 秒前的流水，实际时间间隔由 slotWaitMs 的边界用例另测。
+  const first: Attempt = { venue: 'PP电子', at: Date.now() - 125_000, amount: 4, event: '小丑珠宝', status: 'pending' };
+  j.record('submit', 0, first);
+  j.record('observe', 0, { ...first, before: 100, after: 97 });
+  j.record('accept', 0, { ...first, status: 'accepted', before: 100, after: 97 });
+  const second = await playOnce(p, j, { venue: 'PP电子', page, shot: async () => {} }, async ctx => {
+    await ctx.submit({ event: '小丑珠宝', before: 97 }, async () => {});
+    return { before: 97, after: 95 };
+  }, { incoming: 100 });
+  expect(second).toMatchObject({ status: 'accepted', before: 97, after: 95 });
+  expect(read().attempts.map(a => a.payout)).toEqual([undefined, undefined]);
+  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
+
+  const check = read();
+  const rows: [number, string, string][] = [[second.at, 'T00002', '1.45'], [first.at, 'T00001', '1.60']];
+  for (const bad of [rows.slice(1), [...rows, [second.at, 'T00003', '1.45'] as [number, string, string]]]) {
+    expect(() => check.confirmOrders('PP电子', slotRows(check.attempts, bad))).toThrow(/核齐/);
+  }
+  expect(read().unverifiedOrders).toHaveLength(2);
+  expect(check.confirmOrders('PP电子', slotRows(check.attempts, rows))).toBe(2);
+  for (const ledger of [check, read()]) {
+    expect(ledger.attempts.map(a => a.payout)).toEqual([1.6, 1.45]);
+    expect(ledger.unverifiedOrders).toEqual([]);
+    expect(ledger.outstanding).toBe('PP电子');
+  }
+  // 再次查单沿用已记录的派彩，后台改变时要报出来
+  expect(slotRows(read().attempts, rows).matched).toBe(2);
+  expect(() => slotRows(read().attempts, [rows[0], [first.at, 'T00001', '2.00']])).toThrow(/派彩/);
+  const total = { incoming: 100, last: 95, count: 1 };
+  expect(returnCleared({ ...total, returned: 95 }, { main: 95, game: 0 }, read().attempts)).toContain('相符');
+  expect(() => returnCleared({ ...total, returned: 93 }, { main: 93, game: 0 }, read().attempts)).toThrow(/少/);
+  check.checkedWallet('PP电子');
+  expect(read().outstanding).toBeUndefined();
+});
+
+test('PP 进场余额差 1 元以上零点击，多扣 1 元以上留待核并可按尾号核实', async ({ page }, info) => {
   const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' });
+  const context = { page, venue: 'PP电子' as const, shot: async () => {} };
   const at = Date.parse('2025-12-31T23:59:59+08:00');
   const midnight: Attempt = { venue: 'PP电子', at, amount: 4, status: 'pending' };
   expect(orderDays('PP电子', [midnight], '')).toEqual(['2025-12-31', '2026-01-01']);
   expect(orderDays('PP电子', [{ ...midnight, at: at - 55_000, status: 'not-booked' }], ''))
     .toEqual(['2025-12-31', '2026-01-01']);
-  for (const payout of [0, 1.60, 4, 10, 8]) {
-    const root = info.outputPath('spin-' + payout);
+  for (const [before, after, clicks, error] of [
+    [100.6, 96.6, 1, undefined], [101, 97, 0, /转入不符/], [99.99, 96, 0, /转入不符|余额/], [100, 94.99, 1, /超出投注金额/],
+  ] as const) {
+    const root = info.outputPath('pp-' + before);
     const j = Journal.open(root, p, 'mock');
     j.enter('PP电子');
-    const read = () => Journal.open(root, { ...p, mode: 'check' }, 'mock');
-    const query = (a: Attempt) => matchOrders('PP电子', 'mock', localDay(a.at), [a],
-      ['游戏场馆', '平台/会员', '投注ID/IP', '游戏id-游戏名称', '投注时间', '投注金额', '派彩金额'],
-      [['PP电子', 'mock', 'T00006', '小丑珠宝', localTime(a.at), '4', String(payout === 8 ? 10 : payout)]]);
-    const run = playOnce(p, j, { venue: 'PP电子', page, shot: async () => {} }, async ctx => {
-      await ctx.submit({ event: '小丑珠宝', before: 100 }, async () => {});
-      return { before: 100, after: 96 + payout };
-    }, { incoming: 100, verifyPending: async a => {
-      expect(read().attempts[0]).toMatchObject({ status: 'pending', before: 100, after: 96 + payout });
-      expect(read().attempts[0].payout).toBeUndefined();
-      return query(a);
-    } });
-    if (payout === 8) {
-      await expect(run).rejects.toThrow(/派彩/);
-      const check = read();
-      expect(check.attempts[0].status).toBe('pending');
-      const resolution: Resolution = { index: 0, outcome: 'booked', ticket: 'T00006', ref: 'QA-004' };
-      const candidate = reviewCandidate(check.attempts, resolution);
-      check.resolve(resolution, candidate, query(candidate));
-      expect(read().attempts[0]).toMatchObject({ status: 'booked', after: 104 });
-      expect(read().attempts[0].payout).toBeUndefined();
-      expect(read().outstanding).toBe('PP电子');
-    } else {
-      await expect(run).resolves.toMatchObject({ status: 'accepted', payout });
-      expect(read().attempts[0].status).toBe('accepted');
-    }
+    let actions = 0;
+    const run = playOnce(p, j, context, async ctx => {
+      await ctx.submit({ event: '小丑珠宝', before }, async () => { actions++; });
+      return { before, after };
+    }, { incoming: 100 });
+    if (error) await expect(run).rejects.toThrow(error);
+    else await expect(run).resolves.toMatchObject({ status: 'accepted' });
+    expect(actions).toBe(clicks);
+    if (!error || !clicks) continue;
+    const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+    expect(check.attempts[0]).toMatchObject({ status: 'pending', before, after });
+    expect(() => check.confirmWallet('PP电子', 'QA-123')).toThrow(/未决/);
+    const resolution: Resolution = { index: 0, outcome: 'booked', ticket: 'T00006', ref: 'QA-004' };
+    const candidate = reviewCandidate(check.attempts, resolution);
+    check.resolve(resolution, candidate, slotRows([candidate], [[candidate.at, 'T00006', '0']]));
+    expect(check.attempts[0].status).toBe('booked');
   }
 });
 
-test('PP 弹窗隐藏角分时按后台派彩入账，尾款跨轮进位且与彩票隔离', async ({ page }, info) => {
-  const root = info.outputPath('pp-carry');
-  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' });
-  const context = { page, venue: 'PP电子' as const, shot: async () => {} };
-  const spin = async (run: string, incoming: number, shown: number, opening: number | undefined,
-      exactBefore: number, exactAfter: number, closing: number) => {
-    const j = Journal.open(root, { ...p, run }, 'mock');
-    expect(j.previousTail('PP电子')).toBe(opening);
-    expect(j.previousTail('OP彩票')).toBeUndefined();
-    j.enter('PP电子');
-    const result = await playOnce({ ...p, run }, j, context, async ctx => {
-      expect(ctx.previousSlotAt !== undefined).toBe(opening !== undefined);
-      await ctx.submit({ event: '小丑珠宝', before: incoming }, async () => {});
-      return { before: incoming, after: shown };
-    }, { incoming, baseline: 0, verifyPending: async a => {
-      const accepted = a.at + 6_000;
-      return matchOrders('PP电子', 'mock', localDay(accepted), [a],
-        ['游戏场馆','平台/会员','投注ID/IP','游戏id-游戏名称','投注时间','投注金额','派彩金额'],
-        [['PP电子','mock','T00006','vs5joker - 小丑珠宝',localTime(accepted),'4','1.60']]);
-    } });
-    expect(result).toMatchObject({ before: incoming, after: shown, payout: 1.6,
-      slotBalance: { before: exactBefore, after: exactAfter }, status: 'accepted' });
-    const saved = Journal.open(root, { ...p, mode: 'check', run }, 'mock');
-    expect(saved.attempts[0]).toMatchObject({ slotBalance: result.slotBalance, payout: 1.6 });
-    const { note, tail } = reconcileWallet('PP电子', { main: incoming, game: 0, enabled: true, at: result.at },
-      { incoming, main: shown, returned: shown, game: 0 }, saved.attempts);
-    expect(note).toContain('推算');
-    expect(tail).toEqual({ opening: opening ?? 0, closing });
-    j.reconciled('PP电子', tail);
-    j.confirmOrders('PP电子', matched(j.attempts));
-    if (opening === undefined) {
-      const evidence = new Evidence(info, { ...p, run });
-      await evidence.finish(saved.attempts);
-      expect(readFileSync(info.outputPath('执行记录.md'), 'utf8')).toContain('后台派彩 1.6，核算余额 ' + exactBefore + ' → ' + exactAfter);
-    }
-  };
-  await spin('20261216-06', 100, 97, undefined, 100, 97.60, 0.60);
-  await spin('20261216-07', 97, 95, 0.60, 97.60, 95.20, 0.20);
-  const next = { ...p, run: '20261216-08' };
-  const j = Journal.open(root, next, 'mock');
-  expect(j.previousTail('PP电子')).toBe(0.20);
-  j.enter('PP电子');
-  let clicks = 0;
-  await expect(playOnce(next, j, context, async ctx => {
-    await ctx.submit({ before: 95.19 }, async () => { clicks++; });
-    throw Error('不应点击');
-  }, { incoming: 95, verifyPending: async () => { throw Error('不应查单'); } })).rejects.toThrow(/期初尾款/);
-  expect(clicks).toBe(0);
-  expect(() => j.reconciled('PP电子')).toThrow(/尾款/);
+test('没有派彩字段的旧流水可以核单和回读', async ({}, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'EB真人' }), root = info.outputPath('no-payout');
+  const j = Journal.open(root, p, 'mock');
+  j.enter('EB真人');
+  const a: Attempt = { venue: 'EB真人', at: Date.now(), amount: 10, event: 'GF08A1', status: 'pending' };
+  j.record('submit', 0, a);
+  j.record('accept', 0, { ...a, status: 'accepted', before: 100, after: 90 });
+  expect(j.confirmOrders('EB真人', matched(j.attempts))).toBe(1);
+  expect(Journal.open(root, { ...p, mode: 'check' }, 'mock').unverifiedOrders).toEqual([]);
 });
 
-test('PP 同轮同额双单按后台逐笔核算，上一笔尾款在第二笔进位', async ({ page }, info) => {
-  const root = info.outputPath('pp-double');
-  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' });
+test('PP 旧流水逐笔记录的派彩和核算余额照常回读', async ({}, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' }), root = info.outputPath('pp-legacy');
   const j = Journal.open(root, p, 'mock');
   j.enter('PP电子');
-  // 先放入一笔已核实的本地流水，实际时间间隔由 slotWaitMs 的边界用例另测。
-  const first: Attempt = { venue: 'PP电子', at: Date.now() - 125_000, amount: 4, event: '小丑珠宝', status: 'pending' };
-  j.record('submit', 0, first);
-  j.record('observe', 0, { ...first, before: 100, after: 97 });
-  j.record('accept', 0, { ...first, status: 'accepted', before: 100, after: 97, payout: 1.6,
-    slotBalance: { before: 100, after: 97.60 } });
-  const second = await playOnce(p, j, { venue: 'PP电子', page, shot: async () => {} }, async ctx => {
-    await ctx.submit({ event: '小丑珠宝', before: 97 }, async () => {});
-    return { before: 97, after: 95 };
-  }, { incoming: 100, verifyPending: async a => {
-    const firstTime = first.at + 60_000, nextTime = Math.ceil(a.at / 1000) * 1000 - 60_000;
-    return matchOrders('PP电子', 'mock', [localDay(firstTime), localDay(nextTime)], j.attempts,
-      ['游戏场馆','平台/会员','投注ID/IP','游戏名称','投注时间','投注金额','派彩金额'], [
-        ['PP电子','mock','T00002','小丑珠宝',localTime(nextTime),'4','1.45'],
-        ['PP电子','mock','T00001','小丑珠宝',localTime(firstTime),'4','1.60'],
-      ]);
-  } });
-  expect(second.slotBalance).toEqual({ before: 97.6, after: 95.05 });
-  expect(second.payout).toBe(1.45);
-  const original = Journal.open(root, { ...p, mode: 'check' }, 'mock');
-  const { tail } = reconcileWallet('PP电子', { main: 100, game: 0, at: first.at, enabled: true },
-    { incoming: 100, main: 95, returned: 95, game: 0 }, original.attempts);
-  expect(tail).toEqual({ opening: 0, closing: 0.05 });
-  j.reconciled('PP电子', tail);
-  expect(Journal.open(root, { ...p, mode: 'check' }, 'mock').outstanding).toBeUndefined();
+  const a: Attempt = { venue: 'PP电子', at: Date.now(), amount: 4, event: '小丑珠宝', status: 'pending' };
+  j.record('submit', 0, a);
+  j.record('observe', 0, { ...a, before: 100, after: 97 });
+  expect(() => j.record('accept', 0, { ...a, status: 'accepted', before: 100, after: 97, payout: 2,
+    slotBalance: { before: 100, after: 98 } })).toThrow(/派彩/);
+  j.record('accept', 0, { ...a, status: 'accepted', before: 100, after: 97, payout: 1.6,
+    slotBalance: { before: 100, after: 97.6 } });
+  const saved = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+  expect(saved.attempts[0]).toMatchObject({ payout: 1.6, slotBalance: { before: 100, after: 97.6 } });
+  await new Evidence(info, p).finish(saved.attempts);
+  expect(readFileSync(info.outputPath('执行记录.md'), 'utf8')).toContain('后台派彩 1.6，核算余额 100 → 97.6');
 });
 
-test('PP 余额超扣、可见小数不符、后台同额多单或无派彩，都不能继续旋转', async ({ page }, info) => {
-  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' });
-  for (const [id, shown, payout] of [['over', 95.99, '0'], ['fraction', 97.59, '1.60'],
-    ['duplicate', 97, '1.60'], ['empty', 97, ''], ['missing', 97, '1.60']] as const) {
-    const root = info.outputPath(id);
-    const journal = Journal.open(root, p, 'mock');
-    journal.enter('PP电子');
-    const ctx = { venue: 'PP电子' as const, page, shot: async () => {} };
-    let clicks = 0;
-    const run = () => playOnce(p, journal, ctx, async c => {
-      await c.submit({ event: '小丑珠宝', before: 100 }, async () => { clicks++; });
-      return { before: 100, after: shown };
-    }, { incoming: 100, verifyPending: async a => {
-      const row = ['PP电子','mock','T00001','小丑珠宝',localTime(a.at),'4',payout];
-      return matchOrders('PP电子', 'mock', localDay(a.at), [a],
-        ['游戏场馆','平台/会员','投注ID/IP','游戏名称','投注时间','投注金额','派彩金额'],
-        id === 'missing' ? [] : id === 'duplicate' ? [row, row.map(c => c === 'T00001' ? 'T00002' : c)] : [row]);
-    } });
-    await expect(run()).rejects.toThrow(/未逐笔匹配|派彩|金额/);
-    await expect(run()).rejects.toThrow(/未决/);
-    expect(clicks).toBe(1);
-    const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
-    expect(read.attempts[0]).toMatchObject({ status: 'pending', before: 100, after: shown });
-    expect(read.attempts[0].payout).toBeUndefined();
-    expect(() => read.confirmWallet('PP电子', 'QA-123')).toThrow(/未决/);
-  }
-});
-
-test('体育逐笔核价，回执或后台缺一可核，价差或都缺时停在待核，不能重投或抹去扣款', async ({ page }, info) => {
+test('体育投注时不查后台，统一查单时核价。回执价差停在待核，后台价差或都缺时不算核实', async ({ page }, info) => {
   const p = plan({ SCENARIO_VENUE_ONLY: 'EB体育', SCENARIO_VENUE_EB_REVIEWED: '1' });
   const ctx = { venue: 'EB体育' as const, page, shot: async () => {} };
   for (const [i, [receiptOdds, backend, ok]] of ([
     [1.91, 1.91, true], [undefined, 1.91, true], [1.91, undefined, true],
-    [1.92, 1.91, false], [1.91, 1.89, false], [undefined, undefined, false],
+    [1.92, 1.91, false], [1.91, 1.89, true], [undefined, undefined, true],
   ] as const).entries()) {
+    const priced = backend === 1.91 || (backend === undefined && receiptOdds === 1.91);
     const root = info.outputPath('prices-' + i);
     const journal = Journal.open(root, p, 'mock');
     journal.enter(ctx.venue);
@@ -605,12 +561,17 @@ test('体育逐笔核价，回执或后台缺一可核，价差或都缺时停�
       const details = { event: 'A vs B', previewOdds: 1.91, oddsPolicy: 'better' as const, before: 100 };
       await c.submit(details, async () => { clicks++; });
       return { ...details, nativeBefore: 100, after: 95, ticket: 'TEST01', receiptOdds };
-    }, { verifyPending: async a => ({ ...matched([a]), oddsChecks: new Map([[a, { backend }]]) }) });
+    });
     if (ok) {
-      await expect(execute()).resolves.toMatchObject({ status: 'accepted', backendOdds: backend });
+      await expect(execute()).resolves.toMatchObject({ status: 'accepted' });
       const accepted = journal.attempts[0];
       expect(() => journal.confirmOrders(ctx.venue, matched([accepted]))).toThrow(/赔率/);
-      journal.confirmOrders(ctx.venue, { ...matched([accepted]), oddsChecks: new Map([[accepted, { backend }]]) });
+      const confirm = () => journal.confirmOrders(ctx.venue, { ...matched([accepted]), oddsChecks: new Map([[accepted, { backend }]]) });
+      if (priced) expect(confirm()).toBe(1);
+      else {
+        expect(confirm).toThrow(/赔率/);
+        expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
+      }
     } else {
       await expect(execute()).rejects.toThrow(/赔率/);
       await expect(execute()).rejects.toThrow(/未决/);
@@ -631,19 +592,17 @@ test('体育逐笔核价，回执或后台缺一可核，价差或都缺时停�
   }
 });
 
-test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔率一致后自动结案，缺回执或价差仍待核', async ({ page }, info) => {
+test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔率一致后自动结案，缺回执或价差仍待核', async ({}, info) => {
   const p = plan({ SCENARIO_VENUE_ONLY: 'OP电竞' });
-  const ctx = { venue: 'OP电竞' as const, page, shot: async () => {} };
+  const ctx = { venue: 'OP电竞' as const };
   for (const receipt of [true, false]) {
     const root = info.outputPath('settle-' + receipt);
     const journal = Journal.open(root, p, 'mock');
     journal.enter(ctx.venue);
-    await expect(playOnce(p, journal, ctx, async c => {
-      const details = { event: 'A vs B', previewOdds: 2.13, oddsPolicy: 'latest' as const, before: 100 };
-      await c.submit(details, async () => {});
-      if (!receipt) throw Error('回执超时');
-      return { ...details, nativeBefore: 100, after: 98, ticket: 'TEST01', receiptOdds: 2.13 };
-    }, { verifyPending: async () => { throw Error('后台未就绪'); } })).rejects.toThrow();
+    const submitted: Attempt = { venue: ctx.venue, amount: 2, at: Date.now(), status: 'pending', event: 'A vs B',
+      previewOdds: 2.13, oddsPolicy: 'latest', submissionKind: 'click', nativeBefore: 100 };
+    journal.record('submit', 0, submitted);
+    if (receipt) journal.record('observe', 0, { ...submitted, before: 100, after: 98, payout: 0, ticket: 'TEST01', receiptOdds: 2.13 });
     const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
     const pending = check.settleable(ctx.venue);
     const rows = (a: Attempt, backend: number) => ({ ...matched([a]), oddsChecks: new Map([[a, { backend }]]) });
@@ -672,6 +631,7 @@ test('最新或任意赔率下本金固定，价格变化或手势结果不明�
     const p = plan({ SCENARIO_VENUE_ONLY: venue, SCENARIO_VENUE_EB_REVIEWED: '1' });
     const ctx = { venue, page, shot: async () => {} };
     for (const outcome of ['equal', 'better', 'worse', 'interrupted', 'unknown'] as const) {
+      const ok = outcome === 'equal' || outcome === 'worse'; // 后台变差由统一查单发现
       const root = info.outputPath(venue + '-' + outcome);
       const j = Journal.open(root, p, 'mock');
       j.enter(venue);
@@ -686,11 +646,13 @@ test('最新或任意赔率下本金固定，价格变化或手势结果不明�
           if (outcome === 'interrupted') throw Error('操作中断');
         });
         return { before: 100, after: 100 - c.amount, nativeBefore: 100, receiptOdds: outcome === 'better' ? 2.01 : 2 };
-      }, { incoming: 100, baseline: 0, verifyPending: async a => ({
-        ...matched([a]), oddsChecks: new Map([[a, { backend: outcome === 'worse' ? 1.99 : 2 }]]),
-      }) });
-      if (outcome === 'equal') {
-        await expect(execute()).resolves.toMatchObject({ status: 'accepted', backendOdds: 2 });
+      }, { incoming: 100, baseline: 0 });
+      if (ok) {
+        await expect(execute()).resolves.toMatchObject({ status: 'accepted' });
+        const confirm = () => j.confirmOrders(venue, { ...matched(j.attempts),
+          oddsChecks: new Map([[j.attempts[0], { backend: outcome === 'worse' ? 1.99 : 2 }]]) });
+        if (outcome === 'equal') expect(confirm()).toBe(1);
+        else expect(confirm).toThrow(/赔率/);
       } else {
         await expect(execute()).rejects.toThrow(outcome === 'unknown' ? /未提交/ : outcome === 'interrupted' ? /操作中断/ : /赔率/);
         await expect(execute()).rejects.toThrow(/未决/);
@@ -698,7 +660,7 @@ test('最新或任意赔率下本金固定，价格变化或手势结果不明�
       const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
       expect(actions).toBe(outcome === 'unknown' ? 0 : 1);
       expect(read.attempts).toHaveLength(1);
-      expect(read.attempts[0].status).toBe(outcome === 'unknown' ? 'not-submitted' : outcome === 'equal' ? 'accepted' : 'pending');
+      expect(read.attempts[0].status).toBe(outcome === 'unknown' ? 'not-submitted' : ok ? 'accepted' : 'pending');
       if (outcome !== 'unknown') expect(read.attempts[0]).toMatchObject({
         oddsPolicy: isEb ? 'any' : 'latest', submissionKind: isEb ? 'slide' : 'click', amount: isEb ? 5 : 2,
       });
@@ -717,7 +679,7 @@ test('汇总查单才出现价差时可凭证据单独核实已受理单，不�
       const details = { event: '甲' + before + ' vs 乙', before, previewOdds: 1.91, oddsPolicy: 'off' as const };
       await c.submit(details, async () => {});
       return { ...details, receiptOdds: 1.91, after: before - 10, nativeBefore: before };
-    }, { verifyPending: async () => ({ ...matched(j.attempts), oddsChecks: new Map(j.attempts.map(a => [a, {}])) }) });
+    });
   }
   j.reconciled(venue);
   const conflict = { backend: 1.92, issue: '后台赔率与预览不符' };
@@ -857,7 +819,7 @@ test('真人按当前局号识别倒计时，拒绝封盘、旧局、错误限�
     let submitted = 0;
     const result = await playLive({
       page, amount, venue: 'EB真人', previous: wheel ? [] : [
-        { venue: 'EB真人', at: Date.now(), amount: 10, status: 'accepted' },
+        { venue: 'EB真人', at: Date.now(), amount: 10, status: 'accepted', after: 100 },
       ], shot: async () => {}, startOnce: async () => { throw Error('真人不能开奖'); },
       submit: async (_, action) => { submitted++; await action(); },
     });

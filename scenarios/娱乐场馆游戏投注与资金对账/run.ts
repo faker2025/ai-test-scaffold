@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { policyAllowed, venues, type Venue, type Attempt, type PlayContext, type Receipt } from './model';
 import { confirmPrice, ordersVerified, readResolution, reviewCandidate, validateEvidenceRef, type Matches, type Resolution } from './review';
-import { isSports, settleSlot, slotDisplayMatches, slotOpening, sportsAfter, sportsOpening, units } from './accounting';
+import { isSports, precision, settleSlot, sportsAfter, sportsOpening, units } from './accounting';
 
 export const localDay = (ms = Date.now()) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 export const localTime = (ms = Date.now()) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
@@ -133,7 +133,7 @@ type History = Pick<Plan, 'only' | 'count' | 'limit' | 'h40'> &
   { id: string; owner: string; opened: number; walletVersion?: 1 };
 type Entry = { action: 'submit' | 'start' | 'accept' | 'skip' | 'observe'; index: number; value: Attempt };
 type ReviewEntry = { action: 'review'; at: number; resolution: Resolution };
-type VerifiedEntry = { action: 'verified'; at: number; venue: Venue; indices: number[] };
+type VerifiedEntry = { action: 'verified'; at: number; venue: Venue; indices: number[]; payouts?: number[] };
 type Tail = { opening: number; closing: number };
 type WalletEntry = { action: 'enter' | 'reconciled' | 'manual' | 'checked'; venue: Venue; at: number; tail?: Tail; ref?: string };
 
@@ -191,18 +191,12 @@ export class Journal {
     }
     this.tailMismatch = false;
   }
-  checkOpening(venue: 'OP彩票' | 'PP电子', before?: number, incoming?: number, baseline = 0) {
-    const prior = this.previousTail(venue);
-    if (venue === 'OP彩票' && prior === undefined) return;
+  checkOpening(venue: 'OP彩票' | 'PP电子', before?: number, incoming?: number) {
+    if (venue === 'OP彩票' && this.previousTail(venue) === undefined) return;
     this.tailMismatch = true;
-    if (venue === 'PP电子') {
-      const opening = prior ?? baseline;
-      requireSafe(slotDisplayMatches(baseline, opening) && slotDisplayMatches(before, slotOpening(incoming, opening)),
-        'PP 电子期初尾款与本轮转入不符，未提交');
-    } else {
-      const opening = units(before) - units(incoming);
-      requireSafe(opening >= 0 && opening < units(1), '彩票进场余额与本轮转入不符，未提交');
-    }
+    // 场馆可能留有不到 1 元的尾款，平台不一定显示
+    const opening = units(before) - units(incoming);
+    requireSafe(opening >= 0 && opening < precision, venue + '进场余额与本轮转入不符，未提交');
     this.tailMismatch = false;
   }
 
@@ -278,11 +272,13 @@ export class Journal {
     const indices = this.unverifiedIndices(venue);
     if (!indices.length) return 0;
     requireSafe(ordersVerified(indices.map(i => this.attempts[i]), rows), '场馆后台注单未逐笔核齐');
-    this.applyVerified({ action: 'verified', venue, indices, at: Date.now() }, true);
+    const unpaid = venue === 'PP电子' && indices.some(i => this.attempts[i].payout === undefined);
+    this.applyVerified({ action: 'verified', venue, indices, at: Date.now(),
+      payouts: unpaid ? indices.map(i => rows.slotPayouts.get(this.attempts[i])!) : undefined }, true);
     return indices.length;
   }
 
-  // 体育、电竞已有扣款回执但投注时未查到后台注单的末笔。PP 电子还需推算派彩结余，仍走人工核实。
+  // 体育、电竞已有扣款回执但投注时未查到后台注单的末笔。
   settleable(venue: Venue) {
     const last = this.attempts.at(-1);
     return last?.venue === venue && last.status === 'pending' && last.previewOdds !== undefined &&
@@ -309,11 +305,16 @@ export class Journal {
     const { indices, venue, at } = entry;
     const expected = this.unverifiedIndices(venue);
     if (!Array.isArray(indices) || !indices.length || indices.length !== expected.length ||
-        !Number.isSafeInteger(at) || !indices.every((i, k) => i === expected[k] && at >= this.attempts[i].at)) {
+        !Number.isSafeInteger(at) || !indices.every((i, k) => i === expected[k] && at >= this.attempts[i].at &&
+          (!entry.payouts || Number.isFinite(entry.payouts[k]) && entry.payouts[k] >= 0))) {
       throw new UnresolvedRound(this.header.id, '后台核单凭证与已受理流水不符');
     }
     if (save) appendFileSync(path.join(this.folder, 'events.jsonl'), JSON.stringify(entry) + '\n', { flush: true });
-    for (const index of indices) this.verified.add(index);
+    indices.forEach((index, k) => {
+      const a = this.attempts[index];
+      if (a.payout === undefined && entry.payouts) this.attempts[index] = Object.freeze({ ...a, payout: entry.payouts[k] });
+      this.verified.add(index);
+    });
   }
 
   enter(venue: Venue) { this.wallet({ action: 'enter', venue, at: Date.now() }, true); }
@@ -433,9 +434,14 @@ export class Journal {
           requireSafe(old.before !== undefined && old.before === a.before && old.after === a.after &&
             old.ticket === a.ticket && old.receiptOdds === a.receiptOdds && old.placedAt === a.placedAt &&
             old.payout === a.payout, error);
-          confirmPrice(a, a.backendOdds);
+          // 回执没有赔率时先受理，S6 查到后台赔率才算核实
+          if (a.receiptOdds !== undefined || a.backendOdds !== undefined) confirmPrice(a, a.backendOdds);
         }
-        if (venue === 'PP电子' && old.before !== undefined && old.payout === undefined) {
+        if (venue === 'PP电子' && old.before !== undefined && a.payout === undefined) {
+          requireSafe(old.before === a.before && old.after === a.after && old.payout === undefined && !a.slotBalance, error);
+          requireSafe(units(a.after) + units(amount) + precision > units(a.before), 'PP 电子扣款超出投注金额');
+        } else if (venue === 'PP电子' && old.before !== undefined && old.payout === undefined) {
+          // 旧流水逐笔记录了派彩和核算余额
           requireSafe(old.before === a.before && old.after === a.after && a.slotBalance && a.payout !== undefined, error);
           const last = previous.at(-1);
           requireSafe(!last || last.slotBalance?.after === a.slotBalance.before, 'PP 电子上笔结余不连续');
@@ -461,14 +467,13 @@ export class Journal {
 
 export type Play = (ctx: PlayContext) => Promise<Receipt>;
 export async function playOnce(plan: Plan, journal: Journal, ctx: Pick<PlayContext, 'page' | 'venue' | 'shot'>,
-    play: Play, options: { incoming?: number; baseline?: number; entryGame?: number; verifyPending?: (pending: Attempt) => Promise<Matches> } = {}) {
+    play: Play, options: { incoming?: number; baseline?: number; entryGame?: number } = {}) {
   const { venue } = ctx;
   requireSafe(plan.mode === 'new' && !plan.prepare && journal.header.id === plan.run && journal.header.only.includes(venue), '非授权轮次或场馆');
   const previous = journal.attempts.filter(a => a.venue === venue);
   const amount = amounts(plan, venue)[previous.length];
   requireSafe(amount && previous.every(a => a.status === 'accepted'), '本场次数已满或存在未决交易');
   const index = journal.attempts.length;
-  requireSafe(venue !== 'PP电子' || options.verifyPending, 'PP 电子必须连接后台核单');
   let pending: Attempt | undefined;
   let submitted = false;
   let started = false;
@@ -478,15 +483,15 @@ export async function playOnce(plan: Plan, journal: Journal, ctx: Pick<PlayConte
       requireSafe(!pending && journal.attempts.length === index, '禁止重复点击');
       requireSafe(!event || !previous.some(a => a.event === event && venue !== 'OP彩票' && venue !== 'PP电子'), '不得重复同一赛事或局号');
       if ((venue === 'OP彩票' || venue === 'PP电子') && !previous.length) {
-        journal.checkOpening(venue, before, options.incoming, options.baseline);
+        journal.checkOpening(venue, before, options.incoming);
       }
       if (isSports(venue) && options.incoming !== undefined) {
         requireSafe(options.baseline !== undefined, '缺少进场前的场馆余额，未提交');
         journal.checkSports(venue, options.baseline, options.incoming, before, options.entryGame, previous.at(-1));
       }
-      if (isSports(venue) && (options.verifyPending || previewOdds !== undefined)) {
-        requireSafe(options.verifyPending && previewOdds !== undefined && Number.isFinite(previewOdds) && previewOdds > 1 &&
-          policyAllowed(venue, oddsPolicy), '缺少有效预览赔率、设置或后台核验，未提交');
+      if (isSports(venue) && previewOdds !== undefined) {
+        requireSafe(Number.isFinite(previewOdds) && previewOdds > 1 &&
+          policyAllowed(venue, oddsPolicy), '缺少有效预览赔率或设置，未提交');
       }
       pending = { venue, amount, at: Date.now(), status: 'pending', event, previewOdds, oddsPolicy, submissionKind,
         nativeBefore: isSports(venue) ? before : undefined };
@@ -515,25 +520,15 @@ export async function playOnce(plan: Plan, journal: Journal, ctx: Pick<PlayConte
   const accepted: Attempt = { ...pending, before, after, payout, issue, ticket, placedAt,
     nativeBefore: receipt.nativeBefore, status: 'accepted' };
   if (isSports(venue) && pending.previewOdds !== undefined) {
-    // 点击后的价差属于待核。先保留扣款回执，再核单，任何异常都不能回退成未提交。
+    // 点击后的价差属于待核。先保留扣款回执，任何异常都不能回退成未提交。后台注单和赔率在全部投注后由 S6 统一核对。
     accepted.receiptOdds = receipt.receiptOdds;
     journal.record('observe', index, { ...accepted, status: 'pending' });
     const observed = journal.attempts[index];
     if (observed.receiptOdds !== undefined) confirmPrice(observed);
-    const rows = await options.verifyPending!(observed);
-    requireSafe(ordersVerified([...previous, observed], rows, observed), '体育或电竞后台未逐笔匹配');
-    accepted.backendOdds = rows.oddsChecks?.get(observed)?.backend;
   } else if (venue === 'PP电子') {
-    journal.record('observe', index, { ...pending, before, after });
-    const observed = journal.attempts[index];
-    const rows = await options.verifyPending!(observed);
-    requireSafe(ordersVerified([...previous, observed], rows, observed), 'PP 电子后台未逐笔匹配');
-    const paid = rows.slotPayouts.get(observed);
-    requireSafe(paid !== undefined, 'PP 电子缺少后台派彩');
-    const balance = previous.at(-1)?.slotBalance?.after ??
-      slotOpening(options.incoming, journal.previousTail(venue) ?? options.baseline ?? 0);
-    accepted.slotBalance = settleSlot(observed, balance, paid);
-    accepted.payout = paid;
+    // 弹窗可能不显示角分，派彩以后台为准，由 S6 统一查单后补记。
+    accepted.payout = undefined;
+    journal.record('observe', index, { ...accepted, status: 'pending' });
   }
   journal.record('accept', index, accepted);
   return accepted;

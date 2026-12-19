@@ -133,22 +133,6 @@ function checkReconciliation(at: number) {
   assert.throws(() => verify({}, [first, { ...win, after: undefined }]), /缺少/);
   assert.throws(() => venueTail('OP彩票', again, 42623, 42625), /期初/);
   assert.throws(() => verify({ returned: 42624.99, main: 42624.99 }, []), /回收差额/);
-  assert.throws(() => reconcileWallet('PP电子', before, result,
-    [{ ...first, venue: 'PP电子', amount: 4, payout: 3.97, after: 42624.97 }]), /缺少/);
-  const spin: Attempt = { ...first, venue: 'PP电子', amount: 4, payout: 3.60, after: 42624,
-    slotBalance: { before: 42625, after: 42624.60 } };
-  const pp = (change: Partial<typeof result>, row = spin) =>
-    reconcileWallet('PP电子', before, { ...result, ...change }, [row]);
-  assert.deepEqual(pp({}).tail, { opening: 0, closing: 0.60 });
-  assert.match(pp({}).note, /后台派彩.*推算/);
-  assert.doesNotMatch(pp({ game: 0.60 }).note, /推算/);
-  assert.equal(pp({ main: 42624.60, returned: 42624.60 }).tail?.closing, 0);
-  assert.throws(() => pp({ main: 42624.59, returned: 42624.59 }), /转回金额/);
-  assert.throws(() => pp({ main: 42623.99 }), /实收/);
-  assert.throws(() => pp({ game: 0.59 }), /平台场馆余额/);
-  assert.throws(() => pp({}, { ...spin, after: 42624.59 }), /派彩/);
-  assert.throws(() => pp({}, { ...spin, payout: 4 }), /派彩/);
-  assert.throws(() => pp({}, { ...spin, status: 'pending' }), /未决/);
 }
 
 // 事后核对：只有金额相符才放行

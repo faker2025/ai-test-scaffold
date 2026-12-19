@@ -90,7 +90,7 @@ export function confirmPrice(a: Attempt, backend?: number) {
 }
 
 export function ordersVerified(expected: readonly Attempt[], rows: Matches, inFlight?: Attempt) {
-  if (inFlight && ((inFlight.venue !== 'PP电子' && inFlight.previewOdds === undefined) ||
+  if (inFlight && (inFlight.previewOdds === undefined ||
       inFlight.status !== 'pending' || !expected.includes(inFlight))) throw Error('待核流水不符');
   for (const a of expected) {
     const matched = rows.matchedAttempts.includes(a);
@@ -98,7 +98,7 @@ export function ordersVerified(expected: readonly Attempt[], rows: Matches, inFl
       if (matched || rows.possibleAttempts.includes(a)) throw Error('存在可能关联的后台记录，不能确认未入账');
     } else if (!matched) {
       return false;
-    } else if (a === inFlight && a.venue === 'PP电子' && !rows.slotPayouts.has(a)) {
+    } else if (a.status === 'accepted' && a.venue === 'PP电子' && a.payout === undefined && !rows.slotPayouts.has(a)) {
       throw Error('PP 电子缺少唯一匹配的后台派彩');
     } else if (a.status === 'pending' && a !== inFlight) {
       throw Error('后台有匹配行，原流水待核，请人工核实后使用 --resolve');

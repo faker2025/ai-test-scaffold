@@ -44,9 +44,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
   const dry = plan.mode === 'preview';
   const write = plan.mode === 'new';
   const front = write || plan.mode === 'review';
-  // 逐笔等待使用实际投注时间的 5、15、30 分钟节点，避免多场连跑被总超时截断。
-  const earlyChecks = plan.prepare ? 0 : plan.only.filter(v => isSports(v) || v === 'PP电子').length * plan.count;
-  test.setTimeout((write ? 110 + 30 * earlyChecks : 45) * 60_000);
+  test.setTimeout((write ? 110 : 45) * 60_000);
   const evidence = new Evidence(info, plan);
   let journal: Journal | undefined;
   let recheck = false;
@@ -118,7 +116,8 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         evidence.log('S2 回收余额', done ? 'PASS' : 'WARN', done ? '各场馆余额均不到 1 元' : '未能确认全部收回，继续按各场馆进场前余额核对');
       });
     }
-    for (const venue of plan.only) {
+    // PP 电子查到后台派彩才能核对钱包，放到最后，期间不再进其他场馆。
+    for (const venue of [...plan.only].sort((a, b) => Number(a === 'PP电子') - Number(b === 'PP电子'))) {
       const shot = h5 && evidence.shot(h5, venue);
       let before: Wallet | undefined;
       let entry: Awaited<ReturnType<typeof enterVenue>> | undefined;
@@ -164,7 +163,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       await section(3, '进场与转入', write && !!before, async () => {
         journal!.enter(venue);
         entered = true;
-        entry = await enterVenue(h5!, venue, before!, shot!, journal!.previousTail(venue));
+        entry = await enterVenue(h5!, venue, before!, shot!);
         expect(entry.netDebit).toBeGreaterThan(0);
         return (isSports(venue) ? '主账户净扣减 ' : '自动转入 ') + entry.netDebit + '，进场显示余额 ' + entry.game + '，游戏已就绪';
       });
@@ -185,46 +184,40 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         const play = venue === 'OP彩票' ? playLottery : venue === 'EB真人' ? playLive :
           venue === 'PP电子' ? playSlots : playSports;
         for (const amount of amounts(plan, venue)) {
-          // 真人有延迟结算。第二局前必须从后台确认首局局号、结算状态和返还，不能只看余额。
-          if (venue === 'EB真人' && attempts().length) {
-            const previous = attempts();
-            await verify(admin, venue, localDay(previous[0].at), previous, evidence);
-          }
           requireSafe(await isAdminLoggedIn(admin), '后台窗口失效，禁止发起新的投注');
           const receipt = await playOnce(plan, journal!, { venue, page: h5!, shot: shot! }, play, {
             incoming: entry!.netDebit, entryGame: entry!.game, baseline: before!.game,
-            verifyPending: async pending => {
-              const rows = await verify(admin, venue, localDay(pending.at), attempts(), evidence, pending);
-              requireSafe(rows, '缺少本笔后台核单结果');
-              return rows;
-            },
           });
           expect(receipt.amount).toBe(amount);
           expect(receipt.status).toBe('accepted');
-          const ledger = receipt.slotBalance;
           evidence.log('CP4-2 ' + venue, 'PASS', '扣款 ' + amount + '，显示余额 ' + receipt.before + ' → ' + receipt.after +
             (receipt.nativeBefore === undefined ? '' : '，提交前场馆原生余额 ' + receipt.nativeBefore) +
-            (ledger ? '，后台派彩 ' + receipt.payout + '，核算余额 ' + ledger.before + ' → ' + ledger.after : '，返还 ' + receipt.payout));
+            (receipt.payout === undefined ? '，派彩待后台核对' : '，返还 ' + receipt.payout));
         }
         accepted = attempts().length === plan.count;
         expect(accepted).toBe(true);
-        return attempts().length + ' 笔已核实';
+        return attempts().length + ' 笔已受理，后台注单在全部投注后统一核对';
       });
       if (entered) walletUnclear = true;
       await section(5, '离场与转账记录', entered, async () => {
         const list = attempts();
+        const awaitPayout = venue === 'PP电子' && list.length > 0;
         try {
           const result = await leaveVenue(h5!, venue, before!, shot!);
           evidence.log('CP5-2 ' + venue, '观察', (result.priorReturn ? '转入前已转回 ' + result.priorReturn + '，' : '') +
             '转入 ' + result.incoming + '，离场转回 ' + (result.returned ?? '未见') +
             '，离场主账户 ' + result.main + '，平台场馆余额 ' + result.game);
-          requireSafe(venue !== 'PP电子' || entry !== undefined, 'PP 电子进场金额未核实，保留钱包待核');
+          if (awaitPayout) return '已离场，钱包在后台查到派彩后核对';
           const { note, tail } = reconcileWallet(venue, before!, result, list, entry?.netDebit, entry?.game);
           journal!.reconciled(venue, tail);
           walletUnclear = false;
           return note;
         } catch (e) {
           const reason = safeReason(e);
+          if (awaitPayout) {
+            requireSafe(await recoverAll(h5!, venue), '已点一次「一键回收」，钱仍在场馆，请稍后重新查单');
+            return { status: 'WARN', note: '余额已收回，钱包在后台查到派彩后核对。离场时：' + reason };
+          }
           const { status, note } = await recheckWallet(venue, before!.at);
           walletUnclear = false;
           return { status, note: note + (status === 'PASS' ? '' : '。离场时：' + reason) };
@@ -233,7 +226,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       const fallback = plan.mode === 'date' || plan.mode === 'review' ? plan.run : localDay(before?.at ?? journal?.header.opened);
       jobs.push({ venue, fallback, attempts: attempts() });
     }
-    // 汇总复查按各笔真实投注时间筛选，包含跨日窗口。赔率、PP 派彩与真人首笔在 S4 也会提前核验。
+    // 汇总复查按各笔真实投注时间筛选，包含跨日窗口。PP 电子查到派彩后补核钱包。
     const priceReview = candidate?.status === 'booked' && candidate.previewOdds !== undefined ? candidate : undefined;
     for (const job of jobs) {
       if (priceReview && !job.attempts.includes(priceReview)) {
@@ -252,6 +245,10 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
             if (saved) evidence.log('S6 ' + job.venue, '观察', '本机已记录 ' + saved + ' 笔受理单的后台核实结果');
           }
           if (candidate && job.attempts.includes(candidate)) reviewRows = rows;
+          if (write && job.venue === 'PP电子' && journal!.outstanding === 'PP电子') {
+            const { status, note } = await recheckWallet('PP电子', journal!.enteredAt);
+            evidence.log('S5 PP电子 钱包', status, note);
+          }
           evidence.log('CP6-1 ' + job.venue, 'PASS', '场馆、投注日和会员均已核对');
         } catch (e) {
           await evidence.failed(admin, '6', job.venue, true);

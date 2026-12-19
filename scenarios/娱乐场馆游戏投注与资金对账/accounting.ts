@@ -56,11 +56,7 @@ export function sportsAfter(before: number, a: Attempt) {
   return after;
 }
 
-export function slotOpening(incoming: number | undefined, opening: number) {
-  if (!units(incoming) || units(opening) >= precision) throw Error('PP 电子转入或期初尾款异常');
-  return (units(incoming) + units(opening)) / precision;
-}
-
+// 旧流水逐笔记录过派彩，仅供回读校验。
 export function settleSlot(observed: Attempt, before: number, payout: number) {
   const left = units(before) - units(observed.amount);
   if (observed.venue !== 'PP电子' || left < 0 || !slotDisplayMatches(observed.before, before)) {

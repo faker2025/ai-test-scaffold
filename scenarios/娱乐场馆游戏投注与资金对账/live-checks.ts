@@ -81,6 +81,14 @@ export async function checkLiveSelection(page: Page) {
   })).rejects.toThrow(/换局/);
   expect(submits).toBe(0);
   expect(await actions()).toBe('hall,all,ok,wheel,guide,');
+  // 上一局迟到派彩使余额变化时，第二局不提交。
+  await f.setContent(fixture);
+  await expect(playLive({
+    page, amount: 10, venue: 'EB真人', shot: async () => {},
+    previous: [{ venue: 'EB真人', at: Date.now(), amount: 10, status: 'accepted', event: 'GF08Z9', after: 80 }],
+    submit: async () => { submits++; }, startOnce: async () => { throw Error('真人不能开奖'); },
+  })).rejects.toThrow(/上一局/);
+  expect(submits).toBe(0);
 
   await f.setContent(fixture);
   await f.evaluate(() => {

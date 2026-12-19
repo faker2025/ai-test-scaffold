@@ -163,6 +163,9 @@ export async function playLive(ctx: PlayContext): Promise<Receipt> {
   await ctx.shot('cp-4-1-table');
   const now = await ready();
   requireSafe(now?.event === state.event && now.before === state.before, '已换局或余额变化，未提交');
+  // 上一局可能延迟派彩。余额与上一局结算后不一致时不再投。
+  const last = previous.at(-1);
+  requireSafe(last?.after === undefined || last.after === state.before, '真人余额与上一局结算后不符，未提交');
   await ctx.submit({ event: state.event }, () => target.click({ timeout: 1200 }));
   await expect.poll(async () => {
     const body = await read(f);

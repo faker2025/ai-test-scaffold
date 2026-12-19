@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { env, totp } from '../_lib/testenv';
 import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
 import type { Attempt, Shot, Venue } from './model';
-import { isSports, openingAfterReturn, precision, settleSlot, slotDisplayMatches, slotOpening, sportsAfter, sportsEntryMatches,
+import { isSports, openingAfterReturn, precision, slotDisplayMatches, sportsAfter, sportsEntryMatches,
   sportsOpening, units } from './accounting';
 import { localDay } from './run';
 import { visiblePatch } from './vision';
@@ -178,7 +178,7 @@ async function closeBalance(page: Page) {
   await expect(text(page, '当前游戏余额')).toBeHidden();
 }
 
-async function inspectBalance(page: Page, before?: Wallet, venue?: Venue, previousTail?: number) {
+async function inspectBalance(page: Page, before?: Wallet, venue?: Venue) {
   requireSite(page);
   await text(page, '全屏').waitFor();
   if (!(await text(page, '当前游戏余额').isVisible())) await text(page, '转账').click();
@@ -188,9 +188,9 @@ async function inspectBalance(page: Page, before?: Wallet, venue?: Venue, previo
     if (!before) return true;
     const debit = cents(before.main) - cents(pair.main);
     if (venue === 'PP电子') {
-      const ppOpening = previousTail ?? before.game;
-      return debit > 0 && slotDisplayMatches(before.game, ppOpening) &&
-        slotDisplayMatches(pair.game, slotOpening(debit / 100, ppOpening));
+      // 平台可能不显示不到 1 元的尾款，两处任一处看得见都算正常
+      const tail = cents(pair.game) - debit - cents(Math.floor(before.game));
+      return debit > 0 && tail >= 0 && tail < 100;
     }
     if (venue && isSports(venue)) return debit > 0 && sportsEntryMatches(before.game, debit / 100, pair.game);
     return debit > 0 && debit === cents(pair.game) - cents(before.game);
@@ -303,14 +303,14 @@ async function checkVenueFrame(page: Page, title: string) {
     await text(page, '全屏').isVisible(), { timeout: 45_000, message: '场馆外框与预选场馆不一致' }).toBe(true);
 }
 
-export async function enterVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, previousTail?: number) {
+export async function enterVenue(page: Page, venue: Venue, before: Wallet, shot: Shot) {
   if (!before.enabled) throw Error('自动转账未开启，禁止进场');
   await selectGame(page, venue);
   const title = venue === 'PP电子' ? '小丑珠宝' : venue;
   await checkVenueFrame(page, title);
   // 先等场馆出现。真人兑换确认必须留到下方取得实际转入额之后。
   if (isSports(venue) || venue === 'EB真人') await gameReady(page, venue);
-  const pair = await inspectBalance(page, before, venue, previousTail);
+  const pair = await inspectBalance(page, before, venue);
   await checkVenueFrame(page, title);
   const incoming = (cents(before.main) - cents(pair.main)) / 100;
   await shot('cp-3-1-in');
@@ -530,21 +530,18 @@ export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot:
 }
 
 // 彩票以场馆原生账变为准，PP 以转入、上轮尾款和逐笔后台派彩核算。其他场馆不适用。
-export function venueTail(venue: 'OP彩票' | 'PP电子', attempts: readonly Attempt[], incoming: number, returned: number) {
+export function venueTail(venue: 'OP彩票', attempts: readonly Attempt[], incoming: number, returned: number) {
   if (!attempts.length || units(incoming) === 0) throw Error('CP5-2 缺少转入或逐笔账变');
-  const pp = venue === 'PP电子';
-  let balance = units(pp ? attempts[0].slotBalance?.before : attempts[0].before);
+  let balance = units(attempts[0].before);
   const opening = balance - units(incoming);
   if (opening < 0 || opening >= precision) throw Error('CP5-2 期初余额与本轮转入不符');
   for (const a of attempts) {
-    const ledger = pp ? a.slotBalance : a;
-    if (a.venue !== venue || a.status !== 'accepted' || units(ledger?.before) !== balance ||
+    if (a.venue !== venue || a.status !== 'accepted' || units(a.before) !== balance ||
         units(a.amount) === 0 || units(a.amount) > balance) {
       throw Error('CP5-2 逐笔账变不连续或存在未决提交');
     }
-    if (pp) settleSlot(a, balance / precision, a.payout!);
     balance += units(a.payout) - units(a.amount);
-    if (units(ledger?.after) !== balance) throw Error('CP5-2 扣款、派奖与场馆余额不符');
+    if (units(a.after) !== balance) throw Error('CP5-2 扣款、派奖与场馆余额不符');
   }
   const whole = balance - balance % precision;
   const credit = units(returned);
@@ -593,14 +590,13 @@ export function reconcileWallet(venue: Venue, before: Wallet, result: Awaited<Re
   if (isSports(venue)) {
     return reconcileSports(before, net / precision, prior, result.returned, result.game, attempts, entryGame);
   }
-  if ((venue === 'OP彩票' || venue === 'PP电子') && attempts.length) {
+  if (venue === 'OP彩票' && attempts.length) {
     const tail = venueTail(venue, attempts, result.incoming, result.returned);
     const { opening, closing } = tail;
     if ((before.game !== 0 && before.game !== opening) || (result.game !== 0 && result.game !== closing)) {
       throw Error('CP5-2 平台场馆余额与账变不符');
     }
-    const basis = venue === 'PP电子' ? '后台派彩' : '场馆账变';
-    const detail = closing && !result.game ? '（按' + basis + '及转回金额推算，平台未显示，去向待复核）' : '';
+    const detail = closing && !result.game ? '（按场馆账变及转回金额推算，平台未显示，去向待复核）' : '';
     return { note: '进出账已核对，' + venue + '期初尾款 ' + opening + '，期末尾款 ' + closing + detail, tail };
   }
   const expected = attempts.reduce((sum, a) => sum - units(a.amount) + units(a.payout ?? 0), units(result.incoming));

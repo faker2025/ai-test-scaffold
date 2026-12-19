@@ -7,7 +7,6 @@ import { expect, type Page } from '@playwright/test';
 import type { PlayContext, Receipt } from './model';
 import { decode, findPatch, refs, type Raster } from './vision';
 import { readGameBalance } from './wallet';
-import { slotDisplayMatches } from './accounting';
 
 const reference = join(refs, 'slot-stake.png');
 let sample: Raster | undefined;
@@ -99,8 +98,8 @@ export async function playSlots(ctx: PlayContext): Promise<Receipt> {
   }
   await readyView(page);
   const before = await stableBalance(page);
-  const continuous = !last || (last.slotBalance
-    ? slotDisplayMatches(before, last.slotBalance.after) : last.after === before);
+  // 两次显示可能一次带角分、一次不带
+  const continuous = last?.after === undefined || Math.abs(before - last.after) < 1;
   if (!Number.isFinite(before) || before < amount || !continuous) {
     throw Error('PP 电子 · 游戏余额不足或与上次不一致');
   }

@@ -66,10 +66,10 @@ export class Evidence {
         (a.nativeBefore === undefined ? '' : '，提交前场馆原生余额 ' + a.nativeBefore) +
         (a.submissionKind ? '，提交方式 ' + (a.submissionKind === 'slide' ? '向右滑动' : '点击') : '') +
         (a.previewOdds === undefined ? '' : '，自动接受设置 ' + oddsLabels[a.oddsPolicy ?? 'unknown'] + '，预览赔率 ' + a.previewOdds +
-          '，回执赔率 ' + (a.receiptOdds ?? '未核') + '，受理时后台赔率 ' + (a.backendOdds ?? '未核')) +
+          '，回执赔率 ' + (a.receiptOdds ?? '未核') + (a.backendOdds === undefined ? '' : '，后台赔率 ' + a.backendOdds)) +
         (a.before === undefined ? '' : '，显示余额 ' + a.before + ' → ' + a.after) +
         (a.slotBalance ? '，后台派彩 ' + a.payout + '，核算余额 ' + a.slotBalance.before + ' → ' + a.slotBalance.after :
-          a.payout === undefined ? '' : (a.status === 'accepted' || a.previewOdds !== undefined ? '，返还 ' : '，原余额推算返还 ') + a.payout) +
+          a.payout === undefined ? (a.venue === 'PP电子' && a.after !== undefined ? '，派彩待后台核对' : '') : (a.status === 'accepted' || a.previewOdds !== undefined ? '，返还 ' : '，原余额推算返还 ') + a.payout) +
         (a.review ? '，复核 ' + localTime(a.review.at) + '，证据 ' + a.review.ref : '') +
         (a.issue ? ' 期号 ' + a.issue : '') + (a.ticket ? ' 尾号 ' + a.ticket : '')),
       attempts.length ? '' : '本次没有加载或生成投注流水。查单返回的行数只反映查询范围。', '',

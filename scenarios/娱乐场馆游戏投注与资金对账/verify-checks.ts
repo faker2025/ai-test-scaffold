@@ -7,7 +7,7 @@ export async function checkVerify() {
   const minute = 60_000, at = Date.parse('2026-12-15T23:58:00+08:00');
   const accepted: Attempt = { at, venue: 'EB真人', amount: 10, status: 'accepted' };
   const pp: Attempt = { at, venue: 'PP电子', amount: 4, status: 'pending' };
-  const run = (visible: number, start = 0, attempts: Attempt[] = [accepted], ppPending?: Attempt) => {
+  const run = (visible: number, start = 0, attempts: Attempt[] = [accepted], spinning?: Attempt) => {
     const times: number[] = [], statuses: string[] = [];
     let time = start;
     const result = verifyOrders(attempts[0]?.venue ?? 'EB真人', attempts, {
@@ -16,8 +16,8 @@ export async function checkVerify() {
       times.push(time);
       const hits = time >= visible ? attempts : [];
       return { summary: '模拟查询', matched: hits.length, matchedAttempts: hits, possibleAttempts: hits,
-        slotPayouts: new Map(ppPending && hits.includes(ppPending) ? [[ppPending, 1.6]] : []) };
-    }, ppPending, { now: () => at + time, wait: async ms => { assert.ok(ms > 0); time += ms; } });
+        slotPayouts: new Map(spinning && hits.includes(spinning) ? [[spinning, 1.6]] : []) };
+    }, undefined, { now: () => at + time, wait: async ms => { assert.ok(ms > 0); time += ms; } });
     return { result, times, statuses };
   };
 
@@ -49,10 +49,11 @@ export async function checkVerify() {
   assert.deepEqual(empty.times, [0]);
   assert.deepEqual(empty.statuses, ['观察', 'SKIP']);
 
-  // 首笔在前一轮转动时已核实，只按本次末笔的时刻排程。
-  const prior = { ...pp, status: 'accepted' as const, at: at - 125_000, payout: 0 };
-  const slots = run(5 * minute, 0, [pp, prior], pp);
-  assert.equal((await slots.result)?.slotPayouts.get(pp), 1.6);
+  // 两转一起核对，按末笔的时刻排程。查到派彩才算核齐。
+  const spin = { ...pp, status: 'accepted' as const, payout: undefined };
+  const prior = { ...spin, at: at - 125_000, payout: 0 };
+  const slots = run(5 * minute, 0, [spin, prior], spin);
+  assert.equal((await slots.result)?.slotPayouts.get(spin), 1.6);
   assert.deepEqual(slots.times, [0, 5 * minute]);
   const pending = run(0, 0, [pp]);
   await assert.rejects(pending.result, /人工核实/);

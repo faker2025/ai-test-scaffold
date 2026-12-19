@@ -178,7 +178,8 @@ export function checkAdmin() {
   assert.strictEqual(win.matchedAttempts[0], winner);
   assert.match(win.summary, /后台派彩 10\.00/);
   assert.throws(() => slots([row], [winner]), /派彩/);
-  assert.throws(() => slots([winRow], [{ ...winner, payout: undefined }]), /派彩/);
+  const unpaid: Attempt = { ...winner, payout: undefined };
+  assert.equal(slots([winRow], [unpaid]).slotPayouts.get(unpaid), 10);
   assert.throws(() => slots([winRow], [winner], slotLabels.slice(0, 6)), /表头/);
   const pending: Attempt = { ...spin, event: '小丑珠宝', status: 'pending', payout: undefined };
   assert.equal(slots([winRow], [pending]).slotPayouts.get(pending), 10);
