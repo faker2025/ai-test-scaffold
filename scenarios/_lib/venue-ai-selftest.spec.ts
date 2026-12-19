@@ -1,7 +1,7 @@
 // AI 随机试玩的离线自检：用假页面和假 AI，不访问环境。
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { openCard } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { finalReport, matchBets, playVenue, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
@@ -167,20 +167,28 @@ test('没登记的场馆：清单写出图片卡片和维护归属，标题核�
   expect(visit.bets).toEqual([]);
 });
 
-test('没登记的电子场馆由脚本从「全部场馆」按名称打开，名称不唯一时不点', async ({ page }) => {
-  const old = { ...process.env };
-  Object.assign(process.env, { TESTENV_H5_URL: 'http://h5.test/', TESTENV_ACCOUNTS_CASH_USER_USERNAME: 'mock_member' });
-  try {
-    await page.route('**/*', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<div>中心钱包</div><div>mock_member</div><div>娱乐</div>
-      <div><span>大厅</span><span onclick="list.hidden=false">电子</span><span>彩票</span></div>
-      <div id=list hidden><p onclick="hits.push('榜单')">PG电子</p><p onclick="this.parentNode.innerHTML=venues">全部场馆</p></div>
-      <script>hits=[];venues='<p onclick="hits.push(1);this.parentNode.innerHTML=\\'请输入游戏名称\\'">PG电子</p><p>大运电子</p><p>大运电子</p>'</script>` }));
-    await page.goto('http://h5.test/');
-    await openCard(page, '电子', 'PG电子');
-    expect(await page.evaluate('hits')).toEqual([1]);
-    await page.goto('http://h5.test/');
-    await expect(openCard(page, '电子', '大运电子')).rejects.toThrow('没有唯一找到场馆入口');
-  } finally { process.env = old; }
+test('按类型找场馆入口：电子认下拉菜单，真人认卡片，体育认图片文件名，不唯一就不点', async ({ page }) => {
+  const open = () => page.setContent(`<ul><li onclick="hits.push('卡片')"><p>PG电子</p></li><li onclick="hits.push('真人')"><p>EVO真人</p></li></ul>
+    <span>PG电子</span><span>EVO真人</span><b onclick="menu.hidden=false">全部场馆</b>
+    <div id=menu hidden class="adm-popover-inner"><button onclick="hits.push('菜单');s.hidden=false"><span>PG电子</span> (1)</button>
+      <button><span>大运电子</span></button><button><span>大运电子</span></button></div><p id=s hidden>请输入游戏名称</p>
+    <img width=80 height=80 src="/images/common/menu/sports/im_1.png" onclick="hits.push('IM')"><script>hits=[]</script>`);
+  await open();
+  await clickCard(page, '电子', 'PG电子');
+  await clickCard(page, '真人', 'EVO真人');
+  await clickCard(page, '体育', 'IM体育');
+  expect(await page.evaluate('hits')).toEqual(['菜单', '真人', 'IM']);
+  await open();
+  await expect(clickCard(page, '电子', '大运电子')).rejects.toThrow('没有唯一找到场馆入口');
+});
+
+test('电子抽中游戏后由脚本点「真钱游戏」，每次抽中只点一次', async ({ page }) => {
+  await page.setContent(`<button style="width:100px;height:40px" onclick="d.hidden=false">财神</button>
+    <div id=d hidden>游戏详情<button onclick="window.hits=(window.hits||0)+1">真钱游戏</button><button>免费试玩</button></div>`);
+  const bridge = ai([{ do: 'pick', options: [{ name: '财神', x: 50, y: 25 }] }, { do: 'wait', seconds: 1 }, undefined]);
+  await playVenue(page, 'PP电子', { bridge, count: 1, limit: 20, skip: [], settle: 0, random: () => 0, shot: async l => l, log: () => {}, record: () => {} });
+  expect(await page.evaluate('window.hits')).toBe(1);
+  expect(bridge.asked[1]).toContain('脚本已点「真钱游戏」');
 });
 
 test('后台按金额和时间认单，漏单和多出的注单都要报', () => {

@@ -244,13 +244,25 @@ async function openKind(page: Page, kind: string) {
   await menu.getByText(kind, { exact: true }).click();
 }
 
-// 按名称打开没登记的场馆，没有文字的卡片按 AI 试玩记下的图片路径找。电子和 PP 电子一样从「全部场馆」进游戏列表
+// 体育、电竞的卡片是没有文字的图片，只能按图片文件名区分（2026-12-20 UAT 页面核对）
+const cardFiles: Record<string, string> = {
+  OP体育: 'sports/op_', EB体育: 'sports/eb_', CME体育: 'sports/cme_', IM体育: 'sports/im_', AI体育: 'sports/ai_',
+  OP电竞: 'esports/op.', CME电竞: 'esports/cme.', 实况电竞: 'esports/sk.',
+};
+
+// 打开没登记的场馆：电子在「全部场馆」下拉菜单里选，停在游戏列表；真人、彩票点有文字的卡片；体育、电竞点图片
 export async function openCard(page: Page, kind: string, name: string, img?: string) {
   await openKind(page, kind);
-  const entry = img ? page.locator(`img[src*=${JSON.stringify(img)}]`).filter({ visible: true }) : text(page, name);
-  const all = text(page, '全部场馆');
-  await expect(entry.or(all).first()).toBeVisible({ timeout: 15_000 });
-  if ((kind === '电子' || !await entry.count()) && await all.count() === 1) await all.click();
+  await clickCard(page, kind, name, img);
+}
+
+export async function clickCard(page: Page, kind: string, name: string, img?: string) {
+  const file = cardFiles[name] ? '/images/common/menu/' + cardFiles[name] : img;
+  // 同一名称在卡片、游戏列表和下拉菜单都会出现，各类型只认一处
+  const label = page.getByText(name, { exact: true });
+  const entry = (kind === '电子' ? page.locator('.adm-popover-inner button').filter({ has: label })
+    : file ? page.locator(`img[src*=${JSON.stringify(file)}]`) : page.locator('li').filter({ has: label })).filter({ visible: true });
+  if (kind === '电子') await text(page, '全部场馆').click({ timeout: 15_000 });
   await expect(entry, '没有唯一找到场馆入口').toHaveCount(1, { timeout: 15_000 });
   await entry.click();
   if (kind === '电子') await text(page, '请输入游戏名称').waitFor({ timeout: 15_000 });
@@ -285,10 +297,8 @@ async function selectGame(page: Page, venue: Venue) {
 }
 
 async function card(page: Page, name: 'OP体育' | 'EB体育' | 'OP电竞' | '小丑珠宝') {
-  // 场馆卡片是没有名称的图片，只能按图片文件名区分
-  const files = { OP体育: 'sports/op_', EB体育: 'sports/eb_', OP电竞: 'esports/op.' };
   const entry = (name === '小丑珠宝' ? page.getByRole('img', { name, exact: true })
-    : page.locator(`img[src*="/images/common/menu/${files[name]}"]`)).filter({ visible: true });
+    : page.locator(`img[src*="/images/common/menu/${cardFiles[name]}"]`)).filter({ visible: true });
   await expect(entry, '未能唯一识别目标场馆或游戏卡片').toHaveCount(1, { timeout: 15_000 });
   await entry.click();
 }

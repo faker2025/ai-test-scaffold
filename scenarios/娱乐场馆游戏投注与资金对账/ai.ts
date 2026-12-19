@@ -206,7 +206,18 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   let unseen: number | undefined;
   let retried = false;
   const steps = o.maxSteps ?? 45;
+  let opened = 0;
   for (let step = 1; step <= steps; step++) {
+    // 电子抽中后先到详情页，由脚本点「真钱游戏」进游戏，每次抽中只点一次
+    if (kindOf() === '电子' && visit.picks.length > opened && !visit.bets.length) {
+      const play = page.getByText('真钱游戏', { exact: true }).filter({ visible: true });
+      if (await play.count() === 1 && await play.click({ timeout: 5000 }).then(() => true, () => false)) {
+        opened = visit.picks.length;
+        feedback = [feedback, '脚本已点「真钱游戏」，等游戏加载'].filter(Boolean).join('。');
+        o.log('已点「真钱游戏」');
+        await page.waitForTimeout(o.settle ?? 1500);
+      }
+    }
     const picture = await o.shot('step-' + step).catch(() => '截图失败，先看文字');
     const items = await visibleItems(page);
     const title = await gameTitle(page);
@@ -216,6 +227,8 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
       !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
         : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。最低额超过上限就换一个游戏重新 pick，都超过再用 problem 写明最低额。'
         : '已投满。看清结果后用 finish 结束，不要再投。',
+      ...(left && kindOf() === '电子' ? ['提示：抽中后会先到游戏详情页，点「真钱游戏」才进入游戏，试玩不算。']
+        : left && kindOf() === '彩票' ? ['提示：玩法说明、盈利上限这类说明页不是故障，关闭或返回后继续选号、填金额。抽中的不能投就换一个彩种重新 pick。'] : []),
       ...(feedback ? ['上一步：' + feedback] : []),
       ...(title ? ['当前游戏页标题：' + scrub(title).slice(0, 40)] : []),
       '截图：' + picture,
