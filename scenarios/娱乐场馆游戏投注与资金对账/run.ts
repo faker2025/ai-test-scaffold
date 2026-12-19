@@ -282,6 +282,24 @@ export class Journal {
     return indices.length;
   }
 
+  // 体育、电竞已有扣款回执但投注时未查到后台注单的末笔。PP 电子还需推算派彩结余，仍走人工核实。
+  settleable(venue: Venue) {
+    const last = this.attempts.at(-1);
+    return last?.venue === venue && last.status === 'pending' && last.previewOdds !== undefined &&
+      last.before !== undefined ? last : undefined;
+  }
+
+  // 补查到唯一匹配后，按投注时的同一标准受理并核销，不需要人工结案。
+  settle(venue: Venue, rows: Matches) {
+    const pending = this.settleable(venue);
+    requireSafe(pending, '没有可自动结案的待核流水');
+    const earlier = this.unverifiedIndices(venue).map(i => this.attempts[i]);
+    requireSafe(ordersVerified([...earlier, pending], rows, pending), '场馆后台注单未逐笔核齐');
+    this.apply({ action: 'accept', index: this.attempts.length - 1, value: { ...pending, status: 'accepted',
+      backendOdds: rows.oddsChecks?.get(pending)?.backend } }, true);
+    this.applyVerified({ action: 'verified', venue, indices: this.unverifiedIndices(venue), at: Date.now() }, true);
+  }
+
   private unverifiedIndices(venue: Venue) {
     return this.attempts.flatMap((a, i) =>
       a.venue === venue && a.status === 'accepted' && !this.verified.has(i) ? [i] : []);

@@ -422,11 +422,23 @@ export async function readOrderTable(page: Page, venue: Venue, member: string, d
   const days = validateDays(day);
   if (!member.trim()) throw Error('S6 缺少授权会员');
   const [kind, selected] = catalog[venue];
-  const f = await openHistory(page, kind).catch(() => { throw Error('S6 未找到唯一的分类菜单或注单页'); });
+  const open = () => openHistory(page, kind).catch(() => { throw Error('S6 未找到唯一的分类菜单或注单页'); });
+  let f = await open();
   const all: string[][] = [];
   let columns: string[] | undefined;
   for (const date of days) {
-    const { headers, cells } = await queryDay(f, selected, member, date, shot);
+    let table: Awaited<ReturnType<typeof queryDay>> | undefined;
+    for (let retry = 0; !table; retry++) {
+      try {
+        table = await queryDay(f, selected, member, date, shot);
+      } catch (e) {
+        // 后台偶尔加载不出筛选栏或表格。查单只读，刷新后最多重查两次，其他错误照常停止。
+        if (retry === 2 || !/未就绪|查单请求失败/.test((e as Error).message)) throw e;
+        await page.reload();
+        f = await open();
+      }
+    }
+    const { headers, cells } = table;
     columns ??= headers;
     if (headers.map(compact).join('|') !== columns.map(compact).join('|')) throw Error('S6 跨日查询表头不一致');
     // 跨日也要先排除错日或旧响应，再合并去重。两边各命中一条时不得算作唯一匹配。

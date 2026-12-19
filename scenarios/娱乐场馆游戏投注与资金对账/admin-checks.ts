@@ -320,4 +320,25 @@ export async function checkAdminUI(page: Page) {
   const result = await queryOrders(page, 'OP彩票', member, [day], [attempt], async () => {});
   assert.equal(result.matched, 1);
   assert.match(result.summary, /后台有效提款 0\.97/);
+
+  // 后台一次没返回时刷新重查，连续三次失败才停止。
+  const html = '<button>彩票游戏记录</button><button>注单-彩票游戏记录</button><iframe srcdoc="' +
+    (await frame.content()).replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"></iframe>';
+  let failures = 0, loads = 0;
+  await page.route('https://example.invalid/**', route => {
+    if (!route.request().url().endsWith('/query')) {
+      loads++;
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+    }
+    return route.fulfill({ status: failures-- > 0 ? 500 : 200, json: [], headers: { 'Access-Control-Allow-Origin': '*' } });
+  });
+  for (const [failed, reloads] of [[1, 1], [3, 2]]) {
+    await page.goto('https://example.invalid/admin');
+    failures = failed;
+    loads = 0;
+    const query = queryOrders(page, 'OP彩票', member, [day], [attempt], async () => {});
+    if (failed === 1) assert.equal((await query).matched, 1);
+    else await assert.rejects(query, /查单请求失败/);
+    assert.equal(loads, reloads);
+  }
 }

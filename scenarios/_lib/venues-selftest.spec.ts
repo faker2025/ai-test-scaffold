@@ -631,6 +631,41 @@ test('体育逐笔核价，回执或后台缺一可核，价差或都缺时停�
   }
 });
 
+test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔率一致后自动结案，缺回执或价差仍待核', async ({ page }, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'OP电竞' });
+  const ctx = { venue: 'OP电竞' as const, page, shot: async () => {} };
+  for (const receipt of [true, false]) {
+    const root = info.outputPath('settle-' + receipt);
+    const journal = Journal.open(root, p, 'mock');
+    journal.enter(ctx.venue);
+    await expect(playOnce(p, journal, ctx, async c => {
+      const details = { event: 'A vs B', previewOdds: 2.13, oddsPolicy: 'latest' as const, before: 100 };
+      await c.submit(details, async () => {});
+      if (!receipt) throw Error('回执超时');
+      return { ...details, nativeBefore: 100, after: 98, ticket: 'TEST01', receiptOdds: 2.13 };
+    }, { verifyPending: async () => { throw Error('后台未就绪'); } })).rejects.toThrow();
+    const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+    const pending = check.settleable(ctx.venue);
+    const rows = (a: Attempt, backend: number) => ({ ...matched([a]), oddsChecks: new Map([[a, { backend }]]) });
+    if (!receipt) {
+      expect(pending).toBeUndefined();
+      expect(() => check.settle(ctx.venue, rows(check.attempts[0], 2.13))).toThrow(/待核/);
+      continue;
+    }
+    expect(check.settleable('OP体育')).toBeUndefined();
+    expect(() => check.settle(ctx.venue, matched([]))).toThrow(/核齐/);
+    expect(() => check.settle(ctx.venue, rows(pending!, 2.1))).toThrow(/赔率/);
+    expect(check.attempts[0].status).toBe('pending');
+    check.settle(ctx.venue, rows(pending!, 2.13));
+    check.checkedWallet(ctx.venue);
+    const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
+    expect(read.attempts[0]).toMatchObject({ status: 'accepted', backendOdds: 2.13, after: 98 });
+    expect(read.unverifiedOrders).toEqual([]);
+    expect(read.outstanding).toBeUndefined();
+    expect(Journal.assertHistoryClear(root, 'mock')).toHaveLength(1);
+  }
+});
+
 test('最新或任意赔率下本金固定，价格变化或手势结果不明只保留一次待核，流水重启后仍受保护', async ({ page }, info) => {
   for (const venue of ['OP电竞', 'EB体育'] as const) {
     const isEb = venue === 'EB体育';

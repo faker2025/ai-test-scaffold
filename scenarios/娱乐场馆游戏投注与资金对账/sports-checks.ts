@@ -188,6 +188,12 @@ export async function checkSports(page: Page) {
       }
     }
     if (venue === 'EB体育') {
+      // 可赢不符时写明应为多少、页面是多少，且不提交。
+      await page.setContent('<iframe data-venue="EB体育" width="330" height="570"></iframe>');
+      const wrong = page.frames().find(f => f.parentFrame() === page.mainFrame())!;
+      await wrong.setContent(fixture.replace('0.92:1.35', '0.92:1.30'));
+      await expect(prepareSports({ ...ctx, previous: [] }, balance)).rejects.toThrow(/可赢应为 [\d.]+（赔率 2\.35），页面为 [\d.]+/);
+      expect(await wrong.evaluate('clicks')).toBe(0);
       await page.setContent('<iframe data-venue="EB体育" width="330" height="570"></iframe>');
       const changed = page.frames().find(f => f.parentFrame() === page.mainFrame())!;
       await changed.setContent(fixture);

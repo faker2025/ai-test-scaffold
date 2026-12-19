@@ -242,8 +242,12 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       }
       await test.step('S6 ' + job.venue + ' 只读核单', async () => {
         try {
-          const rows = await verify(admin, job.venue, job.fallback, job.attempts, evidence, undefined, priceReview);
-          if (rows && journal && !priceReview) {
+          const pending = candidate ? undefined : journal?.settleable(job.venue);
+          const rows = await verify(admin, job.venue, job.fallback, job.attempts, evidence, pending, priceReview);
+          if (rows && pending) {
+            journal!.settle(job.venue, rows);
+            evidence.log('S6 ' + job.venue, '观察', '待核的一笔已有扣款回执，后台唯一匹配且赔率一致，已自动结案');
+          } else if (rows && journal && !priceReview) {
             const saved = journal.confirmOrders(job.venue, rows);
             if (saved) evidence.log('S6 ' + job.venue, '观察', '本机已记录 ' + saved + ' 笔受理单的后台核实结果');
           }

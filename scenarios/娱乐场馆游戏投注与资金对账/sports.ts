@@ -334,10 +334,12 @@ async function amountEntry(f: Frame, s: Sport, amount: number) {
   throw new Error('无法唯一识别单注数字键盘');
 }
 
-async function validPreview(f: Frame, s: Sport, match: Match, amount: number, before: number) {
-  if (match.starts <= Date.now()) return;
+// 通过时返回赔率，否则返回原因。
+async function validPreview(f: Frame, s: Sport, match: Match, amount: number, before: number): Promise<number | string> {
+  if (match.starts <= Date.now()) return '比赛已开始';
   const pane = await slip(f, s, match);
-  if (!pane || pane.balance !== before) return;
+  if (!pane) return '注单中的赛事、盘口、赔率或余额读不到';
+  if (pane.balance !== before) return '余额由 ' + shown(before) + ' 变为 ' + shown(pane.balance);
   const stake = s === 'OP体育' ? await f.locator('input.match-fund:visible').inputValue()
     : s === 'EB体育' ? await ebStake(f)
     : /总投注额[:：]?([\d,.]+)/.exec(pane.section)?.[1];
@@ -345,8 +347,15 @@ async function validPreview(f: Frame, s: Sport, match: Match, amount: number, be
   const win = num(/(?:最高)?可赢(?:金额)?[:：]?([\d,.]+)/.exec(summary)?.[1]);
   const scale = s === 'OP电竞' ? 1000 : 100;
   const expected = (pane.odds - 1) * amount;
-  if (num(stake) === amount && win > 0 && Math.round(win * scale) === Math.round(expected * scale)) return pane.odds;
+  if (num(stake) !== amount) return '投注金额应为 ' + amount + '，页面为 ' + shown(num(stake));
+  if (!(win > 0) || Math.round(win * scale) !== Math.round(expected * scale)) {
+    return '可赢应为 ' + shown(expected) + '（赔率 ' + pane.odds + '），页面为 ' + shown(win);
+  }
+  return pane.odds;
 }
+
+// 带千分位，避免报告把五位以上的金额当编号遮住。
+const shown = (n: number) => Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 3 }) : '未读到';
 
 // 不切换用户设置。只读取当前投注面板，不能用附近的其他复选框推断是否勾选。
 async function readOddsPolicy(button: Locator, venue: Sport) {
@@ -494,8 +503,13 @@ export async function prepareSports(ctx: Pick<PlayContext, 'page' | 'venue' | 'a
   check(before >= amount && slotDisplayMatches(before, pane.balance), '平台与场馆的余额差异无法按尾数核对');
   await amountEntry(f, venue, amount);
 
-  const valid = () => validPreview(f, venue, match, amount, pane.balance);
-  await expect.poll(valid, {message: '单项投注金额、可赢或余额未通过核验'}).toBeDefined();
+  let issue = '';
+  const valid = async () => {
+    const result = await validPreview(f, venue, match, amount, pane.balance);
+    if (typeof result === 'number') return result;
+    issue = result;
+  };
+  await expect.poll(valid).toBeDefined().catch(() => { throw Error('投注预览未通过核验，' + (issue || '页面读取超时')); });
   const odds = await valid();
   check(odds, '未获得可核对的预览赔率');
   if (venue === 'OP电竞') await expect(button, '电竞金额输入后仍不可提交').toHaveClass(/\bhome-btn-blue\b/);
