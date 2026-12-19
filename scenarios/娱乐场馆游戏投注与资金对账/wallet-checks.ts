@@ -1,18 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { strict as assert } from 'node:assert';
-import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import type { Attempt } from './model';
 import { baseline, enterVenue, leaveVenue, loginMember, venueTail, reconcileWallet, transferAmounts } from './wallet';
-import { refs } from './vision';
-
-// 图标用现有脱敏图作局部背景。只让本地路由返回这些图，导航、余额和交易记录由假数据驱动。
-const icons = new Map([
-  ['/back.png', 'back-op-lottery.png'],
-  ['/close.png', 'balance-close.png'],
-  ['/history.png', 'wallet-history.png'],
-  ['/ledger.png', 'history-back.png'],
-]);
 
 async function checkJourney(page: Page, at: number, ledger: string, stale = false) {
   const viewport = page.viewportSize();
@@ -30,11 +20,7 @@ async function checkJourney(page: Page, at: number, ledger: string, stale = fals
     await page.setContent(`
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <style>
-        .icon {position:fixed;width:22px;height:22px;padding:0;border:0;image-rendering:pixelated}
-        #backBtn {top:16px;left:9px;background:url(/back.png) -9px -16px}
-        #closeBtn {top:257px;left:327px;background:url(/close.png) -327px -257px}
-        #historyBtn {top:12px;left:329px;background:url(/history.png) -329px -12px}
-        #historyBack {top:14px;left:10px;background:url(/ledger.png) -10px -14px}
+        .icon {display:inline-block;width:22px;height:22px}
       </style>
       <script>window.actions = []</script>
       <div id="account">cash_user<div>中心钱包</div>
@@ -46,18 +32,20 @@ async function checkJourney(page: Page, at: number, ledger: string, stale = fals
           <button onclick="game.hidden=false">体育</button></div>
         <span>体育赛事</span>
         <button onclick="this.hidden=true">跳过</button>
-        <button id="game" hidden onclick="actions.push('进场');menuBox.hidden=true;site.hidden=false">${venue}</button>
+        <button id="game" hidden onclick="actions.push('进场');menuBox.hidden=true;site.hidden=false">${
+          stale ? '<img class="icon" src="/images/common/menu/sports/op_1.png">' : venue}</button>
+        <img class="icon" src="/images/common/menu/sports/eb_1.png" onclick="actions.push('错误场馆')">
       </div>
-      <div id="site" hidden><div>${venue}</div><div>全屏</div>
-        <button onclick="actions.push('打开');balance.hidden=false">转账</button>
+      <span class="icon" style="mask-image:url(/images/common/back.svg)" onclick="actions.push('底层返回')"></span>
+      <div id="site" hidden><div><span class="icon" id="backBtn" style="mask-image:url(/images/common/back.svg)" onclick="leaving.hidden=false"></span><div>${venue}</div><div>全屏</div>
+        <button onclick="actions.push('打开');balance.hidden=false">转账</button></div>
         <iframe srcdoc="${stale ? '<div>早盘</div>' : '<div>经典彩票</div><div>即开彩</div>'}"></iframe>
-        <button class="icon" id="backBtn" onclick="leaving.hidden=false"></button>
         <div id="balance" hidden>
           <div>主账户余额</div><div id="mainAmount">${stale ? '1200.00' : '0.00'}</div>
           <div>当前游戏余额</div><div id="gameAmount">${stale ? '0.00' : '1200.00'}</div>
           <button onclick="actions.push('回收')">主账户回收</button>
           <button onclick="actions.push('转入')">一键转入</button>
-          <button class="icon" id="closeBtn" onclick="actions.push('关闭');balance.hidden=true;
+          <button aria-label="关闭" onclick="actions.push('关闭');balance.hidden=true;
             mainAmount.textContent='0.00';gameAmount.textContent='1200.00'"></button>
         </div>
         <div id="leaving" hidden><div>确定离开游戏吗?</div>
@@ -68,10 +56,10 @@ async function checkJourney(page: Page, at: number, ledger: string, stale = fals
         <div id="notice">处理中，5秒内请不要重复点击</div>
         <div><span>自动转账</span><button aria-checked="true" role="switch" onclick="actions.push('开关')">开关</button></div>
         <button onclick="actions.push('回收')">一键回收</button>
-        <button class="icon" id="historyBtn" onclick="actions.push('查记录');wallet.hidden=true;records.hidden=false"></button>
+        <span class="icon" style="mask-image:url(/images/common/record_withdrawl_1.svg)" onclick="actions.push('查记录');wallet.hidden=true;records.hidden=false"></span>
       </div>
       <div id="records" hidden><div>交易记录</div><pre>${ledger}</pre>
-        <button class="icon" id="historyBack" onclick="actions.push('返回');records.hidden=true;wallet.hidden=false;
+        <button aria-label="返回" onclick="actions.push('返回');records.hidden=true;wallet.hidden=false;
           notice.textContent='操作太频繁，请稍后再试';
           if(!window.freeze) setTimeout(()=>{funds.textContent='余额：1,199.00';remaining.textContent='0.00'}, 1600)"></button>
       </div>`);
@@ -80,10 +68,11 @@ async function checkJourney(page: Page, at: number, ledger: string, stale = fals
     assert.deepEqual(await page.evaluate(() => (window as any).actions), stale
       ? ['进场', '打开', '关闭', '打开', '关闭'] : ['进场', '打开', '关闭']);
     if (stale) return;
-    const cover = await page.addStyleTag({ content: '#backBtn{background:none}' });
-    await assert.rejects(leaveVenue(page, 'OP彩票', before, capture), /导航图标未能确认/);
+    const header = page.locator('#backBtn');
+    await header.evaluate(el => el.removeAttribute('style'));
+    await assert.rejects(leaveVenue(page, 'OP彩票', before, capture), /导航图标未能唯一确认/);
     assert.equal(await page.locator('#leaving').isHidden(), true);
-    await cover.evaluate(el => { (el as HTMLStyleElement).disabled = true; });
+    await header.evaluate(el => el.setAttribute('style', 'mask-image:url(/images/common/back.svg)'));
     assert.deepEqual(await leaveVenue(page, 'OP彩票', before, capture), {
       main: 1199, game: 0, incoming: 1200, returned: 1199,
     });
@@ -211,8 +200,6 @@ export async function checkWallet(page: Page) {
   const old = Object.keys(fixture).map(key => [key, process.env[key]] as const);
   const handler = async (route: Route) => {
     const url = new URL(route.request().url());
-    const icon = icons.get(url.pathname);
-    if (url.origin === 'https://wallet.invalid' && icon) return route.fulfill({ path: join(refs, icon) });
     if (url.origin !== 'https://wallet.invalid' || !['/zh/', '/zh/mine/mine_h5'].includes(url.pathname)) {
       await route.abort();
       return;

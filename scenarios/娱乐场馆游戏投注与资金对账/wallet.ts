@@ -1,17 +1,14 @@
 // OP7 UAT 前台 S1/S2/S3/S5。金额单位为元，账变用分比较。这里没有手动转账或游戏提交操作。
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { env, totp } from '../_lib/testenv';
 import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
 import type { Attempt, Shot, Venue } from './model';
 import { isSports, openingAfterReturn, precision, settleSlot, slotDisplayMatches, slotOpening, sportsAfter, sportsEntryMatches,
   sportsOpening, units } from './accounting';
-import { visiblePatch, visibleCard, type Box } from './vision';
+import { visiblePatch } from './vision';
 
 export type Wallet = { main: number; game: number; at: number; enabled: boolean; priorReturn?: number };
-const mainReference = 'wallet-history.png';
-const historyReference = 'history-back.png';
 const recoveryGap = 6_000;
-const gameReference = 'balance-close.png';
 const ppReference = 'slot-stake.png';
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
 const text = (page: Page, label: string) => page.getByText(label, { exact: true }).filter({ visible: true });
@@ -165,16 +162,18 @@ export async function baseline(page: Page, venue: Venue, shot: Shot, enable = fa
   return { main, game, at: isSports(venue) ? at : Date.now(), enabled: current === 'true' };
 }
 
-// 返回、记录和关闭只有图标。逐次在当前视口核对图标，未识别时停止。
-async function icon(page: Page, ref: string, box: Box) {
-  const point = await visiblePatch(page, ref, box);
-  if (!point) throw Error('导航图标未能确认，停止点击');
-  await page.mouse.click(point.x, point.y);
+// 返回、记录和关闭没有文字，按按钮名称或图标文件名定位，不唯一时停止。
+async function icon(target: Locator) {
+  await expect(target, '导航图标未能唯一确认，停止点击').toHaveCount(1);
+  await target.click();
 }
+const openHistory = (page: Page) =>
+  icon(page.locator('[style*="/images/common/record_withdrawl_1.svg"]').filter({ visible: true }));
 
 async function closeBalance(page: Page) {
   if (!(await text(page, '当前游戏余额').isVisible())) return;
-  await icon(page, gameReference, [328, 258, 21, 20]);
+  await icon(text(page, '当前游戏余额').locator('xpath=ancestor::*[.//button[@aria-label="关闭"]][1]')
+    .getByRole('button', { name: '关闭', exact: true }));
   await expect(text(page, '当前游戏余额')).toBeHidden();
 }
 
@@ -263,15 +262,12 @@ async function selectGame(page: Page, venue: Venue) {
 }
 
 async function card(page: Page, name: 'OP体育' | 'EB体育' | 'OP电竞' | '小丑珠宝') {
-  const entry = text(page, name).or(page.getByRole('img', { name, exact: true }));
-  if (await entry.count() === 1 && await entry.isVisible()) {
-    await entry.click();
-    return;
-  }
-  await expect.poll(async () => !!await visibleCard(page, name), { message: '未能唯一识别目标场馆或游戏卡片', timeout: 15_000 }).toBe(true);
-  const point = await visibleCard(page, name);
-  if (!point) throw Error('入口已变化');
-  await page.mouse.click(point.x, point.y);
+  // 场馆卡片是没有名称的图片，只能按图片文件名区分
+  const files = { OP体育: 'sports/op_', EB体育: 'sports/eb_', OP电竞: 'esports/op.' };
+  const entry = (name === '小丑珠宝' ? page.getByRole('img', { name, exact: true })
+    : page.locator(`img[src*="/images/common/menu/${files[name]}"]`)).filter({ visible: true });
+  await expect(entry, '未能唯一识别目标场馆或游戏卡片').toHaveCount(1, { timeout: 15_000 });
+  await entry.click();
 }
 
 async function gameReady(page: Page, venue: Venue, incoming?: number) {
@@ -324,23 +320,16 @@ export async function enterVenue(page: Page, venue: Venue, before: Wallet, shot:
   return { netDebit: incoming, game: pair.game };
 }
 
-const exitIcons: Partial<Record<Venue, string>> = {
-  'OP体育': 'back-op-sports.png',
-  'EB体育': 'back-eb-sports.png',
-  'OP电竞': 'back-op-esports.png',
-  'EB真人': 'back-eb-live.png',
-  'PP电子': 'slot-stake.png',
-  'OP彩票': 'back-op-lottery.png',
-};
-
-async function exitGame(page: Page, venue: Venue) {
+async function exitGame(page: Page) {
   requireSite(page);
   await closeBalance(page);
   if (!await text(page, '全屏').isVisible()) return;
   await text(page, '全屏').scrollIntoViewIfNeeded();
-  const reference = exitIcons[venue];
-  if (!reference) throw Error('无法确认该场馆的返回图标');
-  if (!await text(page, '离开').isVisible()) await icon(page, reference, [13, 17, 14, 20]);
+  // 底层页面也有同样的返回图标，只取「全屏」所在页头（不含游戏画面的一层）内的
+  if (!await text(page, '离开').isVisible()) {
+    await icon(text(page, '全屏').locator('xpath=ancestor::*[not(.//iframe)][.//*[contains(@style,"/images/common/back.svg")]][1]')
+      .locator('[style*="/images/common/back.svg"]'));
+  }
   await expect(page.getByText(/确定离开游戏吗/)).toBeVisible();
   await text(page, '离开').click();
   await expect(text(page, '全屏')).toBeHidden();
@@ -384,7 +373,7 @@ export function transferAmounts(source: string, venue: Venue, at: number):
 // 转账页可能同时显示两个 0。只读复核时另取当日转账列表和「我的」两个钱包，不点击回收。
 export async function reviewZeroWallet(page: Page, shot: Shot) {
   requireSite(page);
-  await icon(page, mainReference, [330, 13, 21, 21]);
+  await openHistory(page);
   await text(page, '交易记录').waitFor();
   await expect.poll(async () => /已完成|暂无记录|暂无数据/.test(await body(page)),
     { timeout: 15000, message: '未读到当日转账记录' }).toBe(true);
@@ -403,12 +392,12 @@ export async function reviewZeroWallet(page: Page, shot: Shot) {
 }
 
 export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot: Shot, timeout = 30_000) {
-  await exitGame(page, venue);
+  await exitGame(page);
   try {
     await transferPage(page, venue, { shot, timeout });
     const earliestReturn = Date.now() + recoveryGap;
     await shot('cp-5-2-initial');
-    await icon(page, mainReference, [330, 13, 21, 21]);
+    await openHistory(page);
     const history = text(page, '交易记录');
     await history.waitFor();
     const read = async () => transferAmounts(await body(page), venue, before.at);
@@ -423,7 +412,8 @@ export async function leaveVenue(page: Page, venue: Venue, before: Wallet, shot:
     const result = await read();
     if (result?.returned == null) throw Error('CP5-1 转账记录变化，需人工核实');
     const expectedUnits = units(before.main) + units(result.priorReturn ?? 0) - units(result.incoming) + units(result.returned);
-    await icon(page, historyReference, [13, 14, 15, 21]);
+    await icon(history.locator('xpath=ancestor::*[.//button[@aria-label="返回"]][1]')
+      .getByRole('button', { name: '返回', exact: true }));
     await expect(history).toBeHidden();
     const { main, game } = await transferPage(page, venue, { shot, timeout, expectedUnits });
     await text(page, venue).scrollIntoViewIfNeeded();

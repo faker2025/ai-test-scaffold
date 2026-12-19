@@ -50,7 +50,7 @@ export async function checkSlots(page: Page) {
     <nav><button>全屏</button><button onclick="showBalance()">转账</button></nav>
     <div id="dialog" hidden>
       <div>主账户余额</div><div>0.00</div><div>当前游戏余额</div><div id="cash">50.00</div>
-      <button style="position:absolute;left:328px;top:258px;width:21px;height:21px;opacity:0" onclick="dialog.hidden=true"></button>
+      <button aria-label="关闭" onclick="dialog.hidden=true"></button>
     </div>
     <script>
       window.spins=0;
