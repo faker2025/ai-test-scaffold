@@ -18,6 +18,8 @@ import { lockRun } from '../_lib/run-lock';
 import * as fs from 'node:fs';
 import { loginAdmin, DEFAULT_ADMIN_STORAGE } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
+import { installToastRecorder } from '../_lib/toasts';
+import { submitDeposit } from './deposits';
 import { watchApi } from '../_lib/api-watch';
 import { resolveMembers, type Members } from './members';
 import { WITHDRAWALS, WITHDRAW_AMOUNT, affordable, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText, type Withdrawal } from './withdrawals';
@@ -372,6 +374,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
   // 第 2 层只在页面入口 dismissPopups() 处清扫，不在提交步骤上自动关弹窗
   await installPopupGuard(page);
   apiError = watchApi(page);
+  await installToastRecorder(page);
 
   /** 失败马上输出，运行中就能看到，不等到最后 */
   const withApi = (msg: string) => msg + (apiError() && !msg.includes('接口失败') ? `｜接口失败：${apiError()}` : '');
@@ -497,6 +500,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
     for (const [i, ch] of depositChannels.entries()) {
       if (lost) return;
       const label = `D${i + 1} ${ch.tab}/${ch.name}`;
+      let tip = '';
       try {
         await openDeposit(page);
         await page.getByText(ch.tab, { exact: true }).click();
@@ -518,22 +522,8 @@ test('存取款', async ({ page, browser }, testInfo) => {
 
         const submittedAt = Date.now();
         console.log(`[提交] ${label}：金额 ${DEPOSIT_AMOUNT}，之后中断须先查记录，不要直接重跑`);
-        const popup = page.waitForEvent('popup', { timeout: 15_000 }).catch(() => null);
-        await page.getByRole('button', { name: /^立即充值/ }).first().click();
-
-        // 虚拟币：注意事项弹窗
-        const notice = page.getByText('我已清楚明白注意事项');
-        if (await notice.isVisible({ timeout: 3_000 }).catch(() => false)) {
-          const boxes = page.getByRole('checkbox');
-          for (let k = 0; k < (await boxes.count()); k++) {
-            const b = boxes.nth(k);
-            if ((await b.isVisible()) && !(await b.isChecked().catch(() => true))) await b.check().catch(() => b.click());
-          }
-          await page.getByRole('button', { name: '确认', exact: true }).click();
-        }
-        // 银行卡 / 数字币：第三方支付新窗口，只关闭，不操作
-        const p = await popup;
-        if (p) await p.close().catch(() => {});
+        tip = await submitDeposit(page);
+        if (tip) console.log(`[提示] ${label}：${tip}`);
 
         const order = await latestRecord(page, 'deposit', label, 0, submittedAt);
         // CP1-1 新订单
@@ -552,7 +542,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       } catch (e) {
         // 弹窗兜底第 3 层：只说明挡路的弹窗，不重试（重试可能重复提交订单）
         const blocker = await describeBlocker(page, e);
-        fail(`${label}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}`);
+        fail(`${label}：${errorLine(e)}${tip ? `｜充值时${tip}` : ''}${blocker ? `｜${blocker}` : ''}`);
         await checkpointShot(page, testInfo, `FAIL ${label}`);
         await checkLogin();
       }

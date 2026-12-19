@@ -16,6 +16,7 @@ import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { checkpointShot, env, fakeTronAddress, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
+import { clearToasts, installToastRecorder, readToasts } from '../_lib/toasts';
 import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
@@ -43,29 +44,6 @@ function makeParams(existing?: string) {
 }
 
 // ---------- 页面公共 ----------
-/** 记录页面上新出现的短文字（toast 几秒就消失，事后查这个列表） */
-async function installToastRecorder(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const w = window as unknown as { __toasts: string[] };
-    w.__toasts = [];
-    const start = () =>
-      new MutationObserver((ms) =>
-        ms.forEach((m) =>
-          m.addedNodes.forEach((n) => {
-            const t = ((n as HTMLElement).innerText ?? n.textContent ?? '').trim();
-            if (t && t.length < 80) w.__toasts.push(t);
-          }),
-        ),
-      ).observe(document.documentElement, { childList: true, subtree: true });
-    if (document.documentElement) start();
-    else document.addEventListener('DOMContentLoaded', start);
-  });
-}
-
-async function clearToasts(page: Page): Promise<void> {
-  await page.evaluate(() => ((window as unknown as { __toasts: string[] }).__toasts = [])).catch(() => {});
-}
-
 /** 瞬时提示：出现返回 true；没捕获到返回 false（按场景规则记「不稳定」，不判失败） */
 async function sawToast(page: Page, text: string, timeoutMs = 8_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -219,7 +197,7 @@ async function readBound(page: Page): Promise<Record<string, boolean>> {
 
 /** 最近出现的短提示文字（诊断用，不含输入值） */
 async function recentToasts(page: Page): Promise<string> {
-  const list = await page.evaluate(() => (window as unknown as { __toasts?: string[] }).__toasts ?? []).catch(() => [] as string[]);
+  const list = await readToasts(page);
   return [...new Set(list.filter((t) => t.length <= 40 && !/[A-Za-z0-9]{16,}/.test(t)))].slice(-8).join(' / ').replace(/\s+/g, ' ');
 }
 
@@ -248,7 +226,7 @@ async function securityVerify(page: Page, totpSecret: string, payPassword: strin
     // 提交后应离开「微软安全令牌验证」页；还停着说明码被拒，等新码重试一次
     if (await submitAndWait(page, '提交', verifyPage)) return;
     if (attempt >= 2) {
-      const tip = (await page.evaluate(() => ((window as unknown as { __toasts?: string[] }).__toasts ?? []).slice(-3).join(' / ')).catch(() => '')) || '无';
+      const tip = (await readToasts(page)).slice(-3).join(' / ') || '无';
       throw new Error(`安全验证：动态码提交 2 次仍停在验证页（最近提示：${tip}）`);
     }
   }
