@@ -110,13 +110,13 @@ test('进错场馆不能抽也不能投，第一次报问题先由脚本重新�
     { do: 'pick', options: [{ name: 'Choice真人', x: 50, y: 10 }] },  // 还在平台页
     { do: 'problem', reason: '维护' },                              // 脚本重新进场，这次进错了
     { do: 'pick', options: [{ name: '甲桌', x: 50, y: 110 }] },
-    { do: 'problem', reason: '还是不行' }]);
+    { do: 'problem', reason: '没抽就放弃' }, { do: 'problem', reason: '还是不行' }]);
   const visit = await playVenue(page, 'EB真人', { bridge, count: 1, limit: 20, skip: [], settle: 0, random: () => 0,
     opener: () => async () => { if (++entered === 1) throw Error('卡片没找到'); await open('Choice真人'); },
     shot: async l => l + '.png', log: () => {}, record: () => {} });
   expect(entered).toBe(2);
   expect(visit).toMatchObject({ picks: [], bets: [], problem: '还是不行' });
-  for (const [i, why] of [[0, '卡片没找到'], [1, '还没进入 EB真人'], [2, '先重试一次'], [2, '当前游戏页标题：Choice真人'], [3, '不是 EB真人']] as const) {
+  for (const [i, why] of [[0, '卡片没找到'], [1, '还没进入 EB真人'], [2, '先重试一次'], [2, '当前游戏页标题：Choice真人'], [3, '不是 EB真人'], [4, '还没抽过游戏']] as const) {
     expect(bridge.asked[i]).toContain(why);
   }
   expect(await page.evaluate('window.hits')).toBeUndefined();
@@ -180,6 +180,15 @@ test('按类型找场馆入口：电子认下拉菜单，真人认卡片，体�
   expect(await page.evaluate('hits')).toEqual(['菜单', '真人', 'IM']);
   await open();
   await expect(clickCard(page, '电子', '大运电子')).rejects.toThrow('没有唯一找到场馆入口');
+});
+
+test('说明弹窗由脚本点「知道了」关掉，游戏内的也算', async ({ page }) => {
+  await page.setContent(`<iframe srcdoc="<div id=m>单期盈利上限<button onclick='m.remove()'>知道了</button></div>"></iframe>`);
+  await page.frames()[1].waitForSelector('button');
+  const bridge = ai([undefined]);
+  await playVenue(page, 'OP彩票', { bridge, count: 1, limit: 20, skip: [], settle: 0, shot: async l => l, log: () => {}, record: () => {} });
+  expect(bridge.asked[0]).toContain('已点「知道了」');
+  expect(await page.frames()[1].locator('#m').count()).toBe(0);
 });
 
 test('电子抽中游戏后由脚本点「真钱游戏」，每次抽中只点一次', async ({ page }) => {

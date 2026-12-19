@@ -204,10 +204,18 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   };
   let feedback = await enter();
   let unseen: number | undefined;
-  let retried = false;
+  let retried = 0, picksAtRetry = 0, reentered = false;
   const steps = o.maxSteps ?? 45;
   let opened = 0;
   for (let step = 1; step <= steps; step++) {
+    // 说明类弹窗只有「知道了」可点，脚本直接关，游戏内的也算
+    for (const frame of page.frames()) {
+      const known = frame.getByText(/^\s*我?知道了\s*$/).filter({ visible: true });
+      if (await within(known.count(), 0) && await known.last().click({ timeout: 3000 }).then(() => true, () => false)) {
+        feedback = [feedback, '脚本已点「知道了」关掉说明弹窗'].filter(Boolean).join('。');
+        await page.waitForTimeout(o.settle ?? 1500);
+      }
+    }
     // 电子抽中后先到详情页，由脚本点「真钱游戏」进游戏，每次抽中只点一次
     if (kindOf() === '电子' && visit.picks.length > opened && !visit.bets.length) {
       const play = page.getByText('真钱游戏', { exact: true }).filter({ visible: true });
@@ -328,12 +336,21 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           return end();
         case 'problem':
           requireSafe(typeof action.reason === 'string' && action.reason.trim(), 'problem 需要 reason');
+          // 场馆已经打开却没再抽游戏，说明没有真的重试，再拦一次
+          if (retried === 1 && reentered && !visit.bets.length && visit.picks.length === picksAtRetry) {
+            retried++;
+            feedback = '重新进场后还没抽过游戏，先用 pick 抽一个试试。列表里有游戏、弹窗能关掉，都不算故障。场馆确实打不开再发 problem';
+            break;
+          }
           // 没投过就先重来一次，排除看错卡片、进错场馆和偶发报错
           if (!retried && !visit.bets.length) {
-            retried = true;
+            retried++;
+            picksAtRetry = visit.picks.length;
             o.log('第一次报问题，先重试：' + scrub(action.reason).slice(0, 100));
+            const told = await enter();
+            reentered = told.startsWith('脚本已打开');
             feedback = '先重试一次再下结论。「维护」标记只属于它所在的那张卡片，看清名称是不是本场馆。' +
-              (await enter() || '重新进入场馆，' + (o.game ? '再试一次' : '换一个游戏再试')) + '。还是不行再发 problem';
+              (told || '重新进入场馆，' + (o.game ? '再试一次' : '换一个游戏再试')) + '。还是不行再发 problem';
             break;
           }
           return end(scrub(action.reason).slice(0, 200));
