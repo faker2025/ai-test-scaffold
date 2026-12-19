@@ -15,6 +15,7 @@ export async function submitDeposit(page: Page, waitMs = 75_000): Promise<string
     page.waitForEvent('requestfailed', { predicate: (r) => isOrder(r.url(), r.method()), timeout: waitMs })
       .then((r) => `下单请求失败 ${r.failure()?.errorText ?? ''}`, () => new Promise<string>(() => {})),
   ]);
+  const sent = page.waitForEvent('request', { predicate: (r) => isOrder(r.url(), r.method()), timeout: waitMs }).then(() => false, () => false);
   const windows: Page[] = [];
   const onPopup = (p: Page) => void windows.push(p);
   page.on('popup', onPopup);
@@ -22,9 +23,10 @@ export async function submitDeposit(page: Page, waitMs = 75_000): Promise<string
     await clearToasts(page);
     await page.getByRole('button', { name: /^立即充值/ }).first().click();
 
-    // 有的渠道先弹注意事项，确认后才下单；勾过「24小时内不再提醒」就不再弹
+    // 有的渠道先弹注意事项，确认后才下单；勾过「24小时内不再提醒」就不再弹。
+    // 弹窗首次使用时才加载，可能超过 3 秒（2026-12-19 UAT），所以等到弹窗出现或下单请求发出，不固定秒数
     const notice = page.getByText('我已清楚明白注意事项');
-    if (await notice.waitFor({ timeout: 3_000 }).then(() => true, () => false)) {
+    if (await Promise.race([notice.waitFor({ timeout: waitMs }).then(() => true, () => false), sent])) {
       const boxes = page.getByRole('checkbox');
       for (let k = 0; k < (await boxes.count()); k++) {
         const b = boxes.nth(k);

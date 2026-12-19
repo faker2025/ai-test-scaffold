@@ -18,7 +18,7 @@ async function open(page: Page, opt: { notice?: boolean; status?: number; delay?
         go.onclick = () => ${opt.notice ? `setTimeout(() => {
           box.innerHTML = '<label><input type=checkbox id=c>我已清楚明白注意事项</label><button id=ok>确认</button>';
           ok.onclick = () => { if (c.checked) { box.innerHTML = ''; submit(); } };
-        }, 300)` : 'submit()'};
+        }, 5000)` : 'submit()'};
       </script>` });
     }
     await new Promise((f) => setTimeout(f, opt.delay ?? 0));
@@ -37,7 +37,7 @@ test('下单接口慢时等它返回再离开，并关掉支付窗口', async ({
   expect(page.context().pages().filter((p) => p !== page)).toHaveLength(0);
 });
 
-test('注意事项晚一点弹出也能确认并下单', async ({ page }) => {
+test('注意事项 5 秒后才弹出也能确认并下单', async ({ page }) => {
   const orders = await open(page, { notice: true });
   await submitDeposit(page);
   expect(orders).toEqual(['done']);
