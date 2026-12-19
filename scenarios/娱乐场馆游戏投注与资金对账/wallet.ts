@@ -392,18 +392,49 @@ export async function reviewZeroWallet(page: Page, shot: Shot) {
   return result;
 }
 
-// 中断轮次的事后核对，只读。没有进场前余额，只按转账记录、逐笔派彩和当前场馆余额判断，场馆只转整数，容许不到 1 元的尾款。
-export function returnCleared(result: NonNullable<ReturnType<typeof transferAmounts>>, now: { main: number; game: number },
-    attempts: readonly Attempt[]): string {
+type Returns = { incoming: number; returned: number | null; last: number; count: number };
+
+// 事后核对按总额算：本轮停下后会员可能又手动进出过场馆，每次都会自动转入。首笔转入之前的转回属于旧款，不计。
+export function returnTotals(source: string, venue: Venue, at: number): Returns | null {
+  const rows = source.split('\n').map(s => s.trim()).filter(Boolean);
+  const moves: { time: number; entry: boolean; value: number }[] = [];
+  for (const [i, label] of rows.entries()) {
+    const entry = label === '主账号->' + venue;
+    if (!entry && label !== venue + '->主账号') continue;
+    const time = Date.parse(rows[i + 1]?.replace(' ', 'T') + '+08:00');
+    if (!Number.isFinite(time)) throw Error('CP5-1 转账时间无法解析');
+    if (time < Math.floor(at / 1000) * 1000) continue;
+    const shown = rows[i + 2] ?? '';
+    const value = amount(entry ? shown.replace(/^-/, '') : shown);
+    if (!value || entry !== shown.startsWith('-') || rows[i + 3] !== '已完成') return null;
+    moves.push({ time, entry, value });
+  }
+  const entries = moves.filter(m => m.entry).map(m => m.time);
+  if (!entries.length) return null;
+  const sum = (list: typeof moves) => list.reduce((total, m) => total + units(m.value), 0) / precision;
+  const credits = moves.filter(m => !m.entry && m.time >= Math.min(...entries));
+  return { incoming: sum(moves.filter(m => m.entry)), returned: credits.length ? sum(credits) : null,
+    last: sum(credits.filter(m => m.time >= Math.max(...entries))), count: entries.length };
+}
+
+// 中断轮次的事后核对。没有进场前余额，只按转账记录、逐笔派彩和当前场馆余额判断，场馆只转整数，合计容许不到 1 元的尾款。
+export function returnCleared(result: Returns, now: { main: number; game: number }, attempts: readonly Attempt[]): string {
   if (attempts.some(a => !['accepted', 'not-submitted', 'not-booked'].includes(a.status) ||
       a.status === 'accepted' && a.payout === undefined)) throw Error('存在未决或派彩不明的投注，先查单核对');
   if (result.returned === null) throw Error('转账记录中未见离场转回');
-  if (now.game >= 1) throw Error('钱还在场馆，请在前台转账页点「一键回收」后重新查单');
+  if (now.game >= 1) throw Error('钱还在场馆，需人工核对');
   const stakes = attempts.filter(a => a.status === 'accepted');
-  const expected = stakes.reduce((sum, a) => sum - units(a.amount) + units(a.payout), units(result.incoming) - units(result.priorReturn ?? 0));
-  if (Math.abs(units(result.returned) - expected) >= precision) throw Error('转回金额与转入、投注输赢不符，需人工核对');
-  if (now.main < result.returned) throw Error('主账户余额少于转回金额，请查之后有无提现、互转或后台扣款，需人工核对');
-  return '转入 ' + result.incoming + '，转回 ' + result.returned + '，投注 ' + stakes.length + ' 笔，金额相符';
+  const expected = stakes.reduce((sum, a) => sum - units(a.amount) + units(a.payout), units(result.incoming));
+  const yuan = (n: number) => n.toLocaleString('en-US');
+  const detail = '转入 ' + result.count + ' 笔共 ' + yuan(result.incoming) + '，转回共 ' + yuan(result.returned) + '，投注 ' + stakes.length + ' 笔';
+  const gap = units(result.returned) - expected;
+  if (Math.abs(gap) >= precision) {
+    throw Error('转回比应有金额' + (gap < 0 ? '少 ' : '多 ') + yuan(Math.abs(gap) / precision) + '（' + detail + '），请查是否手动下过注');
+  }
+  if (now.main < result.last) {
+    throw Error('主账户余额 ' + yuan(now.main) + ' 少于转回的 ' + yuan(result.last) + '，请查之后有无提现、互转或后台扣款');
+  }
+  return detail + '，金额相符';
 }
 
 // 记录页默认只显示当天，隔天改选 90 天（平台上限）。列表最新在前，每次加载 10 条，往下滚到进场之前的记录为止。
@@ -414,28 +445,49 @@ export async function findReturn(page: Page, venue: Venue, at: number) {
     await expect(text(page, '今天')).toBeHidden();
   }
   const start = Math.floor(at / 1000) * 1000;
-  let seen = -1;
+  let seen = -1, still = 0;
   await expect.poll(async () => {
     const source = await body(page);
     const times = [...source.matchAll(/(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/g)].map(m => Date.parse(m[1] + 'T' + m[2] + '+08:00'));
-    const complete = times.some(t => t < start) || times.length === seen;
+    // 按总额核对不能漏行。连续 3 次没有新记录才算到底，避免加载慢时少算。
+    still = times.length === seen ? still + 1 : 0;
     seen = times.length;
-    if (complete && transferAmounts(source, venue, at)?.returned != null) return true;
+    if ((times.some(t => t < start) || still >= 3) && returnTotals(source, venue, at)?.returned != null) return true;
     await page.mouse.move(196, 400);
     await page.mouse.wheel(0, 8000);
     return false;
-  }, { message: '转账记录（最近 90 天）中未找到本轮的转入和转回，需人工核对', intervals: [2000], timeout: 60_000 }).toBe(true);
-  return transferAmounts(await body(page), venue, at)!;
+  }, { message: '转账记录（最近 90 天）中未找到本轮已完成的转入和转回，需人工核对', intervals: [2000], timeout: 60_000 }).toBe(true);
+  return returnTotals(await body(page), venue, at)!;
+}
+
+// 打开转账页可能触发自动回收，回收限 30 秒一次。等过限制仍有余额时只点一次「一键回收」，返回是否已全部收回。
+export async function recoverOpen(page: Page, wait = 35_000): Promise<boolean> {
+  const empty = () => expect.poll(async () => {
+    const left = ((await body(page)).split('隐藏无余额场馆')[1] ?? '').split('\n').map(s => amount(s.trim())).filter(n => n !== undefined);
+    return left.length > 0 && left.every(n => n < 1);
+  }, { timeout: wait }).toBe(true).then(() => true, () => false);
+  if (await empty()) return true;
+  requireSite(page);
+  await page.getByRole('button', { name: '一键回收', exact: true }).filter({ visible: true }).click();
+  const done = await empty();
+  // 转账记录可能晚于余额更新
+  await page.waitForTimeout(recoveryGap);
+  return done;
+}
+
+// 收回所有场馆的余额。先重新打开「我的」，卡在游戏页时也能用，结束后停在「我的」。
+export async function recoverAll(page: Page, venue: Venue): Promise<boolean> {
+  const home = () => page.goto(base() + 'zh/mine/mine_h5', { waitUntil: 'domcontentloaded' });
+  await home();
+  await transferPage(page, venue);
+  const done = await recoverOpen(page);
+  await home();
+  return done;
 }
 
 export async function reviewReturn(page: Page, venue: Venue, at: number, attempts: readonly Attempt[], shot: Shot) {
-  await transferPage(page, venue);
-  // 打开转账页可能触发自动回收，稍等到账。仍在场馆时由 returnCleared 提示
-  const read = async () => readPair(await body(page), '余额', venue);
-  await expect.poll(async () => ((await read())?.game ?? 1) < 1, { timeout: 20_000 }).toBe(true).catch(() => {});
   const { main, game } = await transferPage(page, venue);
   await shot('cp-2-2-wallet');
-  if (game >= 1) throw Error('钱还在场馆，请在前台转账页点「一键回收」后重新查单');
   await openHistory(page);
   await text(page, '交易记录').waitFor();
   const result = await findReturn(page, venue, at);

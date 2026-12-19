@@ -7,7 +7,7 @@ import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
-import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { loginMember, recoverAll } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
 import { Journal, ledgerRoot, localDay, localTime, requireSafe, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { planFrom, preflight } from './plan';
@@ -99,6 +99,10 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
         h5 = await mobile.newPage({ viewport: { width: 393, height: 730 }, isMobile: true, hasTouch: true,
           deviceScaleFactor: 1, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
         await loginMember(h5);
+        if (create) {
+          const done = await recoverAll(h5, 'OP体育').catch(() => false);
+          log(done ? 'PASS' : '观察', done ? '已回收余额，各场馆均不到 1 元' : '未能确认场馆余额全部收回，继续按体育页余额核对');
+        }
       }
       expect(h5?.context()).not.toBe(admin.context());
       log('PASS', 'CP1-2 ' + (h5 ? '前后台隔离，会员已核实' : '仅登录只读后台'));

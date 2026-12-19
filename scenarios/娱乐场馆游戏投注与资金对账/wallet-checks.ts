@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import type { Page, Route } from '@playwright/test';
 import type { Attempt } from './model';
-import { baseline, enterVenue, findReturn, leaveVenue, loginMember, venueTail, reconcileWallet, returnCleared, transferAmounts } from './wallet';
+import { baseline, enterVenue, findReturn, leaveVenue, loginMember, venueTail, reconcileWallet, recoverOpen, returnCleared, returnTotals,
+  transferAmounts } from './wallet';
 
 async function checkJourney(page: Page, at: number, ledger: string, stale = false) {
   const viewport = page.viewportSize();
@@ -154,19 +155,51 @@ function checkReconciliation(at: number) {
 function checkReturnCleared() {
   const bet: Attempt = { venue: 'OP体育', amount: 10, status: 'accepted', at: 1, before: 100, after: 90, payout: 0 };
   const clear = (change: object, bets: Attempt[] = [], now = { main: 42480, game: 0 }) =>
-    returnCleared({ incoming: 42480, returned: 42480, ...change }, now, bets);
+    returnCleared({ incoming: 42480, returned: 42480, last: 42470, count: 1, ...change }, now, bets);
   assert.match(clear({}), /金额相符/);
   assert.match(clear({ returned: 42470 }, [bet]), /投注 1 笔/);
-  assert.match(clear({ incoming: 42486, priorReturn: 6 }), /金额相符/);
   assert.match(clear({ returned: 42471 }, [{ ...bet, payout: 1.97 }]), /金额相符/);
   assert.match(clear({ returned: 42480 }, [{ ...bet, status: 'not-submitted' }]), /投注 0 笔/);
-  assert.throws(() => clear({ returned: 42479 }), /不符/);
-  assert.throws(() => clear({}, [bet]), /不符/);
+  assert.throws(() => clear({ returned: 42479 }), /少 1（/);
+  assert.throws(() => clear({}, [bet]), /多 10（/);
   assert.throws(() => clear({ returned: null }), /未见/);
-  assert.throws(() => clear({}, [], { main: 42480, game: 1 }), /一键回收/);
-  assert.throws(() => clear({}, [], { main: 42479, game: 0 }), /主账户/);
+  assert.throws(() => clear({}, [], { main: 42480, game: 1 }), /钱还在场馆/);
+  assert.throws(() => clear({}, [], { main: 42469, game: 0 }), /主账户/);
   assert.throws(() => clear({}, [{ ...bet, status: 'pending' }]), /未决/);
   assert.throws(() => clear({}, [{ ...bet, status: 'booked' }]), /未决/);
+
+  // 停下后又手动进出过：旧款和进场前的记录不计，其余按总额
+  const at = Date.parse('2026-12-16T00:00:10+08:00');
+  const move = (into: boolean, time: string, value: string, state = '已完成') =>
+    [into ? '主账号->OP体育' : 'OP体育->主账号', '2026-12-16 ' + time, (into ? '-' : '') + value, state].join('\n');
+  const round = [move(false, '00:09:00', '1,200.00'), move(true, '00:08:00', '1,200.00'), move(false, '00:05:00', '1,200.00'),
+    move(true, '00:00:20', '1,200.00'), move(false, '00:00:12', '6.00'), move(true, '00:00:01', '9.00')];
+  const totals = (rows: string[]) => returnTotals(rows.join('\n'), 'OP体育', at);
+  const result = totals(round)!;
+  assert.deepEqual(result, { incoming: 2400, returned: 2400, last: 1200, count: 2 });
+  assert.match(returnCleared(result, { main: 1200, game: 0.5 }, []), /转入 2 笔.*金额相符/);
+  // 第一次没有转回，第二次进场后一起转回
+  assert.deepEqual(totals([move(false, '00:09:00', '1,205.00'), move(true, '00:08:00', '5.00'), round[3]]),
+    { incoming: 1205, returned: 1205, last: 1205, count: 2 });
+  assert.throws(() => returnCleared(totals(round.slice(1))!, { main: 1200, game: 0 }, []), /少 1,200（/);
+  assert.equal(totals([round[3]])?.returned, null);
+  assert.equal(totals([move(false, '00:09:00', '1,200.00', '处理中'), ...round.slice(1)]), null);
+}
+
+// 自动回收：已空不点，有余额只点一次，点后仍有余额则停止
+async function checkRecover(page: Page) {
+  const open = (game: string, after: string) => page.setContent(`<div>余额：9,600.00</div><div>隐藏无余额场馆</div><div>OP体育</div><div>0.50</div><div>EB体育</div><div id="game">${game}</div>
+    <script>window.clicks = 0</script><button onclick="clicks++;game.textContent='${after}'">一键回收</button>`);
+  const clicks = () => page.evaluate(() => (window as any).clicks);
+  await open('0.50', '0.50');
+  assert.equal(await recoverOpen(page, 500), true);
+  assert.equal(await clicks(), 0);
+  await open('1,200.50', '0.50');
+  assert.equal(await recoverOpen(page, 500), true);
+  assert.equal(await clicks(), 1);
+  await open('1,200.50', '1,200.50');
+  assert.equal(await recoverOpen(page, 500), false);
+  assert.equal(await clicks(), 1);
 }
 
 // 隔天核对：默认当天无记录，改选 90 天后滚动加载，较新的其他场馆记录排在前面
@@ -180,7 +213,7 @@ async function checkFindReturn(page: Page) {
     <div id="list" style="min-height:3000px">暂无数据</div>
     <script>const newer = ${JSON.stringify(newer)}, older = ${JSON.stringify(older)};
       addEventListener('scroll', () => { if (day.textContent !== '今天' && !window.more) { window.more = 1; setTimeout(() => list.innerHTML += older, 300); } });</script>`);
-  assert.deepEqual(await findReturn(page, 'OP体育', Date.parse('2026-12-16T00:00:10+08:00')), { incoming: 1200, returned: 1190 });
+  assert.deepEqual(await findReturn(page, 'OP体育', Date.parse('2026-12-16T00:00:10+08:00')), { incoming: 1200, returned: 1190, last: 1190, count: 1 });
 }
 
 // 自检仅使用本地应答。假凭据仅用于确认操作顺序，不访问任何站点，不保留截图或验证码。
@@ -272,6 +305,7 @@ export async function checkWallet(page: Page) {
     assert.equal(recovered.priorReturn, 6);
     await checkJourney(page, at, back + '\n' + into);
     await checkJourney(page, at, back + '\n' + into, true);
+    await checkRecover(page);
   } finally {
     for (const [key, value] of old) {
       if (value === undefined) delete process.env[key];

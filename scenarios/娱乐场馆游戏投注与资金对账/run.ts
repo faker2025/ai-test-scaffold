@@ -39,22 +39,15 @@ const validDay = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(D
 const validRun = (s: string) => /^\d{8}-(?!00)\d\d$/.test(s) &&
   validDay(s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8));
 
-export function walletGuidance(venue: Venue) {
-  requireSafe(venues.includes(venue), '原场馆异常，请人工核查');
-  return '查单会自动核对转账记录，金额相符即解除。仍未解除时，人工核清主账户实收和尾款后，才可在原 --check 命令单独追加 --wallet-reviewed ' +
-    venue + ' --evidence-ref <脱敏复核单编号>。差额未清不得登记';
-}
-
 // 只拼接校验过的轮次号和场馆名，不输出其他流水内容。
 export class UnresolvedRound extends Error {
-  constructor(run: string, reason: '体育单关串关未核流水' | '钱包未核清' | '存在未决提交' | '场馆后台注单未核齐' |
-    '流水损坏或归属不明' | '后台核单凭证与已受理流水不符', venue?: Venue) {
+  constructor(run: string, reason: '体育单关串关未核流水' | '存在未决提交' | '场馆后台注单未核齐' |
+    '流水损坏或归属不明' | '后台核单凭证与已受理流水不符') {
     requireSafe(validRun(run), '轮次号异常，请人工核查');
     const command = reason === '体育单关串关未核流水' ? 'sports' : 'venues';
     super(reason === '流水损坏或归属不明' || reason === '后台核单凭证与已受理流水不符' ?
       run + ' ' + reason + '，禁止新增，请人工检查原流水' :
-      reason + '，禁止新增。先运行 npm run scenario:' + command + ' -- --check ' + run + envFlag() +
-      (reason === '钱包未核清' && venue ? '。' + walletGuidance(venue) : ''));
+      reason + '，禁止新增。先运行 npm run scenario:' + command + ' -- --check ' + run + envFlag());
   }
 }
 
@@ -116,7 +109,7 @@ export function amounts(plan: Pick<Plan, 'count' | 'limit' | 'h40'>, venue: Venu
 
 export function describe(plan: Plan) {
   if (plan.prepare) return plan.only.join('、') + '，定位检查，自动进出场及预览，禁止提交';
-  if (plan.mode === 'check') return '仅查原轮次 ' + plan.run + '，钱包待核时登录前台只读核对' +
+  if (plan.mode === 'check') return '仅查原轮次 ' + plan.run + '，钱包待核时登录前台回收余额并核对' +
     (plan.walletReviewed ? '，登记钱包人工复核 ' + plan.walletReviewed + '，证据 ' + plan.walletRef : '') +
     (plan.resolution ? '，人工复核流水 #' + (plan.resolution.index + 1) + '，证据 ' + plan.resolution.ref : '');
   if (plan.mode === 'date' || plan.mode === 'review') {
@@ -194,7 +187,7 @@ export class Journal {
       requireSafe(previous.nativeBefore !== undefined && units(native) === units(sportsAfter(previous.nativeBefore, previous)),
         '体育或电竞原生余额与上笔结余不符，未提交');
     } else {
-      sportsOpening(baseline, net, native, this.previousTail(venue), entryGame);
+      sportsOpening(baseline, net, native, 0, entryGame);
     }
     this.tailMismatch = false;
   }
@@ -207,7 +200,8 @@ export class Journal {
       requireSafe(slotDisplayMatches(baseline, opening) && slotDisplayMatches(before, slotOpening(incoming, opening)),
         'PP 电子期初尾款与本轮转入不符，未提交');
     } else {
-      requireSafe(units(before) === units(incoming) + units(prior), '上轮彩票尾款与本轮进场余额不符，未提交');
+      const opening = units(before) - units(incoming);
+      requireSafe(opening >= 0 && opening < units(1), '彩票进场余额与本轮转入不符，未提交');
     }
     this.tailMismatch = false;
   }
@@ -245,6 +239,8 @@ export class Journal {
           journal.lastSlotAt = Math.max(journal.lastSlotAt ?? 0, a.at);
         }
       }
+      // 钱包没核清的轮次不留尾款，下次进场按页面余额重新读取
+      if (history.active) history.tails.set(history.active, { at: history.activeAt });
       for (const [venue, tail] of history.tails) {
         if (tail.at >= (journal.tails.get(venue)?.at ?? 0)) journal.tails.set(venue, tail);
       }
@@ -256,7 +252,7 @@ export class Journal {
     return journal;
   }
 
-  // S5 转回和 S6 核单独立。历史版本的 accepted 没有 S6 凭证，须先 --check 原轮次。
+  // 钱包差异不拦新轮次，进场前会先回收全部余额。S5 转回和 S6 核单独立。历史版本的 accepted 没有 S6 凭证，须先 --check 原轮次。
   static assertHistoryClear(root: string, member: string): Journal[] {
     if (!existsSync(root)) return [];
     const histories: Journal[] = [];
@@ -271,7 +267,6 @@ export class Journal {
         throw new UnresolvedRound(run, '流水损坏或归属不明');
       }
       if (history.attempts.some(a => a.status === 'pending')) throw new UnresolvedRound(run, '存在未决提交');
-      if (history.outstanding) throw new UnresolvedRound(run, '钱包未核清', history.outstanding);
       if (history.unverifiedOrders.length) throw new UnresolvedRound(run, '场馆后台注单未核齐');
       histories.push(history);
     }
@@ -306,7 +301,7 @@ export class Journal {
   enter(venue: Venue) { this.wallet({ action: 'enter', venue, at: Date.now() }, true); }
   reconciled(venue: Venue, tail?: Tail) { this.wallet({ action: 'reconciled', venue, at: Date.now(), tail }, true); }
   confirmWallet(venue: Venue, ref: string) { this.wallet({ action: 'manual', venue, at: Date.now(), ref }, true); }
-  // 查单时已按转账记录自动核对。尾款按未知处理，下轮重新读取
+  // 余额已收回，并按转账记录复核过，差异写在执行记录。尾款按未知处理，下轮重新读取
   checkedWallet(venue: Venue) { this.wallet({ action: 'checked', venue, at: Date.now() }, true); }
 
   private wallet(entry: WalletEntry, save: boolean) {
@@ -315,7 +310,7 @@ export class Journal {
     if (action === 'manual' && (save || entry.ref !== undefined)) validateEvidenceRef(entry.ref);
     if (action !== 'manual') requireSafe(entry.ref === undefined, '非人工登记不得填写复核编号');
     requireSafe(this.header.only.includes(venue) && Number.isSafeInteger(at) && at > 0 &&
-      (!save || (action === 'manual' || action === 'checked') === this.checking), '钱包场馆或操作模式不符');
+      (!save || action === 'checked' || (action === 'manual') === this.checking), '钱包场馆或操作模式不符');
     if (action === 'enter') {
       requireSafe(!this.active && !this.entered.has(venue), '钱包未核清或场馆已进入');
     } else {
@@ -326,11 +321,9 @@ export class Journal {
     const sports = isSports(venue);
     const carries = sports || venue === 'OP彩票' || venue === 'PP电子';
     if (tail) {
-      const prior = this.previousTail(venue);
       requireSafe(carries && action === 'reconciled' &&
         Number.isFinite(tail.opening) && tail.opening >= 0 && (sports || tail.opening < 1) &&
-        Number.isFinite(tail.closing) && tail.closing >= 0 && tail.closing < 1 &&
-        (!save || prior === undefined || (sports ? tail.opening >= prior : tail.opening === prior)), '跨轮尾款不符');
+        Number.isFinite(tail.closing) && tail.closing >= 0 && tail.closing < 1, '尾款异常');
     }
     if (save) appendFileSync(path.join(this.folder, 'wallet.jsonl'), JSON.stringify(entry) + '\n', { flush: true });
     if (carries && (tail || action === 'manual' || action === 'checked')) this.tails.set(venue, { at, amount: tail?.closing });

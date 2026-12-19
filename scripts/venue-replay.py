@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--env", default="uat", metavar="环境键", help="test-env.toml 里的测试环境，默认 uat，SIT 为 test")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--new", metavar="YYYYMMDD-NN", help="仅本轮新建测试订单，须加 --sandbox")
-    mode.add_argument("--check", metavar="YYYYMMDD-NN", help="查本机已有轮次，钱包待核时登录前台只读核对，相符即解除")
+    mode.add_argument("--check", metavar="YYYYMMDD-NN", help="查本机已有轮次，钱包待核时登录前台，把场馆余额回收后核对，差异写入执行记录")
     mode.add_argument("--review", nargs="?", const="today", metavar="YYYY-MM-DD", help="只读复核双端登录、开关、钱包及后台，默认今天")
     mode.add_argument("--date", metavar="YYYY-MM-DD", help="按北京时间只查后台，不归因历史订单")
     mode.add_argument("--preview", action="store_true", help="离线检查计划")

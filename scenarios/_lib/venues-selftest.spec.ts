@@ -225,14 +225,13 @@ test('同一钱包互斥，先记流水再操作。中断、复用轮次、重�
   expect(() => Journal.open(root, { ...p, mode: 'check' }, 'other')).toThrow(/不符/);
 });
 
-test('进场中断必须先查原钱包。后台查单本身不会解除阻塞', ({}, info) => {
+test('进场中断不拦新轮次，原轮次仍标记钱包待核，人工登记须有编号', ({}, info) => {
   const root = info.outputPath('wallet-test');
   const p = plan();
   const next = { ...p, run: '20261216-07' };
   Journal.open(root, p, 'mock').enter('OP彩票');
   const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
   expect(check.outstanding).toBe('OP彩票');
-  expect(() => Journal.open(root, next, 'mock')).toThrow(/钱包未核清.*--check 20261216-06.*--wallet-reviewed OP彩票 --evidence-ref/);
   const confirmed = Journal.open(root, { ...p, mode: 'check', walletReviewed: 'OP彩票' }, 'mock');
   for (const ref of ['', 'other', 'QA-123456789']) expect(() => confirmed.confirmWallet('OP彩票', ref)).toThrow(/编号/);
   expect(confirmed.outstanding).toBe('OP彩票');
@@ -245,12 +244,11 @@ test('进场中断必须先查原钱包。后台查单本身不会解除阻塞',
   expect(fresh.outstanding).toBeUndefined();
 });
 
-test('自动核清只能在查单时登记，登记后可以开新轮次', ({}, info) => {
+test('当场或查单复核后登记核清，同一场馆不重复登记', ({}, info) => {
   const root = info.outputPath('checked');
   const p = plan();
   const run = Journal.open(root, p, 'mock');
   run.enter('OP彩票');
-  expect(() => run.checkedWallet('OP彩票')).toThrow(/操作模式/);
   const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
   expect(Math.abs(Date.now() - check.enteredAt)).toBeLessThan(5000);
   expect(() => check.checkedWallet('OP体育')).toThrow();
@@ -266,7 +264,7 @@ test('按会员隔离历史，原会员仍受保护，旧版人工凭证可读�
   const p = plan();
   const first = Journal.open(root, p, ' TestA ');
   first.enter('OP彩票');
-  expect(() => Journal.assertHistoryClear(root, 'testa')).toThrow(/钱包未核清/);
+  expect(Journal.assertHistoryClear(root, 'testa')).toHaveLength(1);
   expect(() => Journal.open(root, { ...p, mode: 'check' }, 'TestB')).toThrow(/会员/);
   expect(Journal.assertHistoryClear(root, 'testb')).toEqual([]);
   const second = Journal.open(root, { ...p, run: '20261216-07' }, 'TestB');
@@ -304,7 +302,7 @@ test('只读关闭在报告首页告警，S6 可保留独立查询结果', async
   evidence.log('S6 OP彩票', 'PASS', '离线模拟查询');
   await evidence.finish([]);
   const report = readFileSync(info.outputPath('执行记录.md'), 'utf8');
-  expect(report).toMatch(/未满足进场条件[\s\S]*S2 OP彩票 \| WARN[\s\S]*S6 OP彩票 \| PASS/);
+  expect(report).toMatch(/1 项告警：S2 OP彩票 自动转账关闭[\s\S]*S2 OP彩票 \| WARN[\s\S]*S6 OP彩票 \| PASS/);
   expect(evidence.errors).toEqual([]);
   expect(info.annotations.some(a => a.type === 'WARN')).toBe(true);
 });
@@ -375,7 +373,6 @@ test('点击后中断仍待核，核实未入账、迟到更正、钱包复核�
   j.resolve(absent, first, rows(first, false));
   const checked = read();
   expect(checked.attempts[0].status).toBe('not-booked');
-  expect(next).toThrow(/钱包未核清/);
   expect(() => ordersVerified(checked.attempts, rows(checked.attempts[0], true))).toThrow(/关联/);
   const late = reviewCandidate(checked.attempts, booked, after + 1);
   expect(() => checked.resolve(booked, late, rows(late, false))).toThrow(/后台/);
@@ -410,7 +407,7 @@ test('彩票首击后开奖预检失败保留待核，按单号与期号结案�
   expect(Journal.open(root, { ...p, mode: 'check' }, 'mock').attempts[0].status).toBe('booked');
 });
 
-test('彩票尾款跨轮留存，不符时首笔零点击且钱包须独立复核', async ({ page }, info) => {
+test('彩票尾款跨轮留存，进场余额与转入差 1 元以上时首笔零点击，复核后可继续', async ({ page }, info) => {
   const p = plan(), root = info.outputPath('residue');
   const j = Journal.open(root, p, 'mock');
   j.enter('OP彩票');
@@ -428,14 +425,17 @@ test('彩票尾款跨轮留存，不符时首笔零点击且钱包须独立复�
   expect(fresh.previousTail('PP电子')).toBeUndefined();
   fresh.enter('OP彩票');
   fresh.checkOpening('OP彩票', 100.97, 100);
+  fresh.checkOpening('OP彩票', 100.12, 100); // 手动进出过，尾款已变
   let clicks = 0;
   await expect(playOnce(next, fresh, context, async ctx => {
-    await ctx.submit({ before: 100 }, async () => { clicks++; });
+    await ctx.submit({ before: 101 }, async () => { clicks++; });
     throw Error('不应点击');
-  }, { incoming: 100 })).rejects.toThrow(/尾款/);
+  }, { incoming: 100 })).rejects.toThrow(/转入不符/);
   expect(clicks).toBe(0);
   expect(() => fresh.reconciled('OP彩票')).toThrow(/尾款/);
-  Journal.open(root, { ...next, mode: 'check' }, 'mock').confirmWallet('OP彩票', 'QA-123');
+  // 未复核就开下一轮，旧尾款也不沿用
+  expect(Journal.open(root, { ...next, run: '20261216-09' }, 'mock').previousTail('OP彩票')).toBeUndefined();
+  fresh.checkedWallet('OP彩票');
   expect(Journal.open(root, { ...next, run: '20261216-08' }, 'mock').previousTail('OP彩票')).toBeUndefined();
 });
 
@@ -756,20 +756,18 @@ test('电竞原生尾数写入流水，延迟派彩跨轮不重算，同轮第�
   }
 });
 
-test('体育电竞进场小数冲突、上轮尾款丢失或两笔间余额变化均在点击前停止', async ({ page }, info) => {
+test('体育电竞进场小数冲突或两笔间余额变化均在点击前停止，上轮尾款变化不拦', async ({ page }, info) => {
   const venue = 'OP电竞';
   const p = plan({ SCENARIO_VENUE_ONLY: venue });
   const ctx = { venue, page, shot: async () => {} } as const;
-  for (const kind of ['entry', 'prior', 'second']) {
+  for (const kind of ['entry', 'second']) {
     const root = info.outputPath(kind);
-    if (kind === 'prior') {
-      const first = Journal.open(root, { ...p, run: '20261216-05' }, 'mock');
-      first.enter(venue);
-      first.reconciled(venue, { opening: 0.53, closing: 0.53 });
-    }
+    const first = Journal.open(root, { ...p, run: '20261216-05' }, 'mock');
+    first.enter(venue);
+    first.reconciled(venue, { opening: 0.53, closing: 0.53 });
     const journal = Journal.open(root, p, 'mock');
     journal.enter(venue);
-    const options = { baseline: 0, incoming: 100, entryGame: kind === 'prior' ? 100 : 100.53 };
+    const options = { baseline: 0, incoming: 100, entryGame: 100.53 };
     if (kind === 'second') {
       await playOnce(p, journal, ctx, async c => {
         await c.submit({ before: 100.53, event: '模拟首笔' }, async () => {});
@@ -784,7 +782,10 @@ test('体育电竞进场小数冲突、上轮尾款丢失或两笔间余额变�
     expect(clicks).toBe(0);
     expect(journal.attempts.at(-1)?.status).toBe('not-submitted');
     expect(() => journal.reconciled(venue)).toThrow(/人工复核/);
-    expect(() => Journal.open(root, { ...p, run: '20261216-07' }, 'mock')).toThrow(/钱包未核清/);
+    if (kind === 'second') journal.confirmOrders(venue, matched(journal.attempts.filter(needsQuery)));
+    const next = Journal.open(root, { ...p, run: '20261216-07' }, 'mock');
+    expect(next.previousTail(venue)).toBeUndefined();
+    expect(() => first.checkSports(venue, 0, 100, 100.12)).not.toThrow();
   }
 });
 test('彩票首次开始、两期去重、扣款和同秒派奖', async ({ page }) => checkLottery(page));

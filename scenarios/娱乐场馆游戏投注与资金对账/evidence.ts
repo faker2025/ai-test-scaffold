@@ -8,7 +8,7 @@ export class Evidence {
   lines: string[] = [];
   pictures: string[] = [];
   errors: string[] = [];
-  private warnings = 0;
+  private warnings: string[] = [];
   constructor(private info: TestInfo, private plan: Plan) {}
 
   log(stage: string, status: 'PASS' | 'WARN' | 'BLOCKED' | 'SKIP' | '观察', note: string) {
@@ -16,7 +16,7 @@ export class Evidence {
     this.lines.push('| ' + entry + ' |');
     if (status === 'BLOCKED') this.errors.push(entry);
     if (status === 'WARN') {
-      this.warnings++;
+      this.warnings.push(stage + ' ' + note);
       this.info.annotations.push({ type: 'WARN', description: stage + ' ' + note });
     }
     console.log(entry);
@@ -51,7 +51,7 @@ export class Evidence {
   }
 
   async finish(attempts: Attempt[]) {
-    const warning = this.warnings ? '⚠️ 有 ' + this.warnings + ' 项告警。未满足进场条件，请核对开关及余额。' : '';
+    const warning = this.warnings.length ? '⚠️ 有 ' + this.warnings.length + ' 项告警：' + this.warnings.join('；') : '';
     if (warning) console.warn(warning);
     const report = [
       '# 娱乐场馆游戏投注与资金对账 · ' + this.plan.mode + ' ' + this.plan.run, '',

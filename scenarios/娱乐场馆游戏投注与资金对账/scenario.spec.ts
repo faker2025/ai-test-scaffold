@@ -6,9 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
-import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
+import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, recoverAll, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
-import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, planFrom, playOnce, requireSafe, UnresolvedRound, walletGuidance } from './run';
+import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
 import { verify } from './verify';
 import { isSports } from './accounting';
 import { needsQuery, switchStatus, type Matches } from './review';
@@ -96,6 +96,28 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
 
     const jobs: { venue: Venue; fallback: string; attempts: Attempt[] }[] = [];
     let walletUnclear = false;
+    // 收回余额后按转账记录复核。差异只告警，钱仍在场馆或有未决提交时才停下。
+    const recheckWallet = async (venue: Venue, at: number) => {
+      const list = journal!.attempts.filter(a => a.venue === venue);
+      requireSafe(!list.some(a => a.status === 'pending'), '存在未决提交，先查单核对');
+      requireSafe(await recoverAll(h5!, venue), '已点一次「一键回收」，钱仍在场馆，请稍后重新查单');
+      let status: 'PASS' | 'WARN' = 'PASS', note: string;
+      try {
+        note = await reviewReturn(h5!, venue, at, list, evidence.shot(h5!, venue));
+      } catch (e) {
+        status = 'WARN';
+        note = '钱包有差异，待查：' + safeReason(e) + '。余额已收回，不影响继续投注';
+        await evidence.failed(h5!, '5', venue);
+      }
+      journal!.checkedWallet(venue);
+      return { status, note };
+    };
+    if (write) {
+      await test.step('S2 回收全部场馆余额', async () => {
+        const done = await recoverAll(h5!, plan.only[0]).catch(() => false);
+        evidence.log('S2 回收余额', done ? 'PASS' : 'WARN', done ? '各场馆余额均不到 1 元' : '未能确认全部收回，继续按各场馆进场前余额核对');
+      });
+    }
     for (const venue of plan.only) {
       const shot = h5 && evidence.shot(h5, venue);
       let before: Wallet | undefined;
@@ -190,16 +212,23 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       });
       if (entered) walletUnclear = true;
       await section(5, '离场与转账记录', entered, async () => {
-        const result = await leaveVenue(h5!, venue, before!, shot!);
         const list = attempts();
-        evidence.log('CP5-2 ' + venue, '观察', (result.priorReturn ? '转入前已转回 ' + result.priorReturn + '，' : '') +
-          '转入 ' + result.incoming + '，离场转回 ' + (result.returned ?? '未见') +
-          '，离场主账户 ' + result.main + '，平台场馆余额 ' + result.game);
-        requireSafe(venue !== 'PP电子' || entry !== undefined, 'PP 电子进场金额未核实，保留钱包待核');
-        const { note, tail } = reconcileWallet(venue, before!, result, list, entry?.netDebit, entry?.game);
-        journal!.reconciled(venue, tail);
-        walletUnclear = false;
-        return note;
+        try {
+          const result = await leaveVenue(h5!, venue, before!, shot!);
+          evidence.log('CP5-2 ' + venue, '观察', (result.priorReturn ? '转入前已转回 ' + result.priorReturn + '，' : '') +
+            '转入 ' + result.incoming + '，离场转回 ' + (result.returned ?? '未见') +
+            '，离场主账户 ' + result.main + '，平台场馆余额 ' + result.game);
+          requireSafe(venue !== 'PP电子' || entry !== undefined, 'PP 电子进场金额未核实，保留钱包待核');
+          const { note, tail } = reconcileWallet(venue, before!, result, list, entry?.netDebit, entry?.game);
+          journal!.reconciled(venue, tail);
+          walletUnclear = false;
+          return note;
+        } catch (e) {
+          const reason = safeReason(e);
+          const { status, note } = await recheckWallet(venue, before!.at);
+          walletUnclear = false;
+          return { status, note: note + (status === 'PASS' ? '' : '。离场时：' + reason) };
+        }
       });
       const fallback = plan.mode === 'date' || plan.mode === 'review' ? plan.run : localDay(before?.at ?? journal?.header.opened);
       jobs.push({ venue, fallback, attempts: attempts() });
@@ -243,17 +272,13 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
     } else if (recheck && journal?.outstanding && h5) {
       const venue = journal.outstanding;
       try {
-        const note = await reviewReturn(h5, venue, journal.enteredAt, journal.attempts.filter(a => a.venue === venue), evidence.shot(h5, venue));
-        journal.checkedWallet(venue);
-        evidence.log('S5 ' + venue, 'PASS', note + '，钱包已自动核清，可以开新轮次');
+        const { status, note } = await recheckWallet(venue, journal.enteredAt);
+        evidence.log('S5 ' + venue, status, note);
       } catch (e) {
         await evidence.failed(h5, '5', venue);
         evidence.log('S5 ' + venue, 'BLOCKED', safeReason(e));
-        evidence.log('S5 ' + venue, '观察', walletGuidance(venue));
         throw e;
       }
-    } else if (plan.mode === 'check' && journal?.outstanding) {
-      evidence.log('S5 ' + journal.outstanding, '观察', walletGuidance(journal.outstanding));
     }
   } catch (e) {
     if (!evidence.errors.length) evidence.log('S1', 'BLOCKED', safeReason(e));
