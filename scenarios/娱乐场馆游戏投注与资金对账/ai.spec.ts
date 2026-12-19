@@ -7,9 +7,9 @@ import { loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
-import { Bridge, finalReport, matchBets, playVenue, type Bet, type Check, type Visit } from './ai';
+import { Bridge, finalReport, matchBets, playVenue, visitName, type Bet, type Check, type Visit } from './ai';
 import { Evidence, safeReason } from './evidence';
-import { venues, type Venue } from './model';
+import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
 import { pollVenues } from './verify';
@@ -19,22 +19,40 @@ test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.describe.configure({ retries: 0 });
 
 const mode = process.env.SCENARIO_VENUE_AI;
-const list = (name: string) => (process.env[name] ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const wait = 40; // 后台注单有时半小时才出来
+const list = (name: string): string[] => (process.env[name] ?? '').split(',').map(s => s.trim()).filter(Boolean);
 
-function chooseVenues(): Venue[] {
+const real = process.env.TESTENV_PRODUCTION === 'true';
+// EB 体育在测试环境有历史未决记录，沿用回归脚本的规则：复核过才测
+const reviewed = real || process.env.SCENARIO_VENUE_EB_REVIEWED === '1';
+
+// wallet 是钱包页上用来确认余额已加载的场馆名，按类型随机时场馆还没定，借用配置里的第一个
+type Job = { kind?: string; venue: string; wallet: Venue };
+function chooseJobs(): Job[] {
   const open = env('TESTENV_VENUES').split(',').map(s => s.trim())
     .filter((v): v is Venue => venues.includes(v as Venue) && !(v === '双赢棋牌' && env('TESTENV_NAME') === 'uat'));
-  const only = list('SCENARIO_VENUE_ONLY');
-  // EB 体育有历史未决记录，沿用回归脚本的规则：复核过才测
-  const reviewed = process.env.SCENARIO_VENUE_EB_REVIEWED === '1';
+  requireSafe(open.length, '环境配置 venues 里没有认识的场馆，至少写一个：' + venues.join('、'));
+  const types = list('SCENARIO_VENUE_TYPES');
+  if (types.length) {
+    requireSafe(types.every(t => kinds.includes(t)), '类型只能是：' + kinds.join('、'));
+    return [...new Set(types)].map(kind => ({ kind, venue: '', wallet: open[0] }));
+  }
+  const only = [...new Set(list('SCENARIO_VENUE_ONLY'))];
   requireSafe(reviewed || !only.includes('EB体育'), 'EB 体育历史未决尝试须先复核，再加 --eb-reviewed');
   if (only.length) {
-    requireSafe(only.every(v => open.includes(v as Venue)), '场馆不在可测范围内，可选：' + open.join('、'));
-    return [...new Set(only)] as Venue[];
+    // 生产场馆更多，不限于已登记的名单，由 AI 在页面上找
+    requireSafe(real || only.every(v => open.includes(v as Venue)), '场馆不在可测范围内，可选：' + open.join('、'));
+    return only.map(venue => ({ venue, wallet: open.find(v => v === venue) ?? open[0] }));
   }
   const order = open.filter(v => reviewed || v !== 'EB体育').map(v => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-  return order.slice(0, Number(process.env.SCENARIO_VENUE_RANDOM) || order.length);
+  return order.slice(0, Number(process.env.SCENARIO_VENUE_RANDOM) || order.length).map(venue => ({ venue, wallet: venue }));
 }
+
+// AI 照页面读到的名称，可能少写类型，如电子类型下的「PP」
+const registered = ({ kind, venue }: Visit) => {
+  const name = venue.replace(/\s+/g, '').toUpperCase();
+  return venues.find(v => v === name || !!kind && v === name + kind);
+};
 
 test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
   test.skip(!mode || info.project.name !== 'h5', '由 scripts/venue-ai.py 启动');
@@ -47,7 +65,6 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
   const visits: Visit[] = [], notes: string[] = [];
   const checks = new Map<Visit, Check | string>();
   let release: (() => void) | undefined, mobile: Browser | undefined, pc: Browser | undefined;
-  const real = process.env.TESTENV_PRODUCTION === 'true';
   let ok = false;
   const note = (text: string) => { notes.push(text); evidence.log('AI 试玩', 'WARN', text); };
   try {
@@ -70,10 +87,11 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
 
     if (mode === 'check') {
       for (const line of readFileSync(ledger, 'utf8').split('\n').filter(Boolean)) {
-        const entry: { count?: number; visit?: Visit; bet?: Bet } = JSON.parse(line);
+        const entry: { count?: number; visit?: Visit; venue?: string; bet?: Bet } = JSON.parse(line);
         count = entry.count ?? count;
         if (entry.visit) visits.push({ ...entry.visit, bets: [] });
         const last = visits.at(-1);
+        if (entry.venue && last) last.venue = entry.venue;
         if (entry.bet && last) {
           last.bets.push(entry.bet);
           last.picks = [entry.bet.game];
@@ -81,10 +99,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         }
       }
     } else {
-      const chosen = chooseVenues();
+      const chosen = chooseJobs();
+      const game = process.env.SCENARIO_VENUE_GAME || undefined;
+      requireSafe(!game || chosen.length === 1 && chosen[0].venue, '指定游戏时要同时指定一个场馆');
       mkdirSync(root, { recursive: true });
       writeFileSync(ledger, JSON.stringify({ count }) + '\n', { flag: 'wx' });
-      evidence.log('AI 试玩', '观察', '本轮场馆：' + chosen.join('、') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
+      evidence.log('AI 试玩', '观察', '本轮范围：' + chosen.map(j => j.venue || j.kind + '（随机场馆）').join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
       mobile = await openBrowser({ channel: 'chrome', headless });
       const h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
         isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
@@ -93,47 +113,55 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         evidence.log(venue, 'WARN', '回收余额：' + safeReason(e));
         return false;
       });
-      if (!await recover(chosen[0])) note('开始前没确认全部余额已收回');
-      for (const venue of chosen) {
+      if (!await recover(chosen[0].wallet)) note('开始前没确认全部余额已收回');
+      for (const { kind, venue, wallet } of chosen) {
+        const name = venue || kind!;
         const from = Date.now();
         const bets: Bet[] = [];
-        save({ visit: { venue, from, to: from, picks: [] } });
+        save({ visit: { kind, venue, from, to: from, picks: [] } });
         // 开关没读到不拦，进场后 AI 能从画面看出有没有余额
-        await baseline(h5, venue, async () => {}, true).catch(e => evidence.log(venue, 'WARN', '自动转账开关：' + safeReason(e)));
+        await baseline(h5, wallet, async () => {}, true).catch(e => evidence.log(name, 'WARN', '自动转账开关：' + safeReason(e)));
         await h5.goto(env('TESTENV_H5_URL'), { waitUntil: 'domcontentloaded' }).catch(() => {});
         const visit = await playVenue(h5, venue, {
-          bridge, count, limit, real, skip: list('SCENARIO_VENUE_SKIP'),
+          bridge, count, limit, real, kind, game, skip: list('SCENARIO_VENUE_SKIP'),
+          skipVenues: kind === '体育' && !reviewed ? ['EB'] : [],
+          chose: picked => save({ venue: picked }),
           shot: async label => {
-            await evidence.shot(h5, venue)(label);
+            await evidence.shot(h5, kind ?? wallet)(label);
             return info.outputPath(evidence.pictures.at(-1)!);
           },
           record: bet => { save({ bet }); bets.push(bet); },
-          log: text => evidence.log(venue, '观察', text),
-        }).catch((e): Visit => ({ venue, from, to: Date.now(), bets, picks: bets.map(b => b.game), problem: '脚本出错：' + safeReason(e) }));
+          log: text => evidence.log(name, '观察', text),
+        }).catch((e): Visit => ({ kind, venue: bets[0]?.venue ?? venue, from, to: Date.now(), bets, picks: bets.map(b => b.game), problem: '脚本出错：' + safeReason(e) }));
         visits.push(visit);
-        if (visit.problem) evidence.log(venue, 'WARN', visit.problem);
-        visit.returned = await recover(venue);
+        if (visit.problem) evidence.log(visitName(visit), 'WARN', visit.problem);
+        visit.returned = await recover(wallet);
         if (visit.silent) {
           const rest = chosen.slice(visits.length);
-          if (rest.length) note('因 AI 没有回应，没测：' + rest.join('、'));
+          if (rest.length) note('因 AI 没有回应，没测：' + rest.map(j => j.venue || j.kind).join('、'));
           break;
         }
       }
-      await bridge.say('note', '[前台完成] ' + visits.map(v => v.venue + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
-        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，最多 10 分钟' : '。后台待人工核对'));
+      await bridge.say('note', '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
+        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到就出报告，最多 ' + wait + ' 分钟' : '。后台待人工核对'));
     }
 
     if (checkAdmin) try {
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       const admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined });
-      const deadline = Date.now() + 10 * 60_000;
+      const deadline = Date.now() + wait * 60_000;
       await pollVenues(visits, async visit => {
+        const venue = registered(visit);
+        if (!venue) {
+          checks.set(visit, visit.venue ? '这个场馆在后台的名称没登记，请人工核对' : '没抽到场馆，没有投注');
+          return 'done';
+        }
         try {
           const times = [visit.from, visit.to, ...visit.bets.map(b => b.at)];
-          const days = orderDays(visit.venue, times.map(at => ({ venue: visit.venue, amount: 1, at, status: 'pending' as const })), localDay());
-          const { headers, cells } = await readOrderTable(admin, visit.venue, member, days, masks => evidence.shot(admin, visit.venue, true)('cp-6-1-query', masks));
-          const check = matchBets(visit, validatedOrders(visit.venue, member, days, headers, cells).records);
+          const days = orderDays(venue, times.map(at => ({ venue, amount: 1, at, status: 'pending' as const })), localDay());
+          const { headers, cells } = await readOrderTable(admin, venue, member, days, masks => evidence.shot(admin, venue, true)('cp-6-1-query', masks));
+          const check = matchBets(visit, validatedOrders(venue, member, days, headers, cells).records);
           checks.set(visit, check);
           return mode !== 'check' && check.missing.length && Date.now() < deadline ? 'retry' : 'done';
         } catch (e) {

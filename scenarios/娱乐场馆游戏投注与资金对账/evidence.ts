@@ -60,7 +60,7 @@ export class Evidence {
     console.log(entry);
   }
 
-  shot(page: Page, venue: Venue | '登录', admin = false): Shot {
+  shot(page: Page, venue: string, admin = false): Shot {
     return async (label: string, masks: Locator[] = []) => {
       if (!/^[a-z0-9-]+$/i.test(label)) throw Error('检查点名称异常');
       const name = label + '-' + venue + '-' + (this.pictures.length + 1) + '.png';

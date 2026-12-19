@@ -2,6 +2,8 @@ import type { Locator, Page } from '@playwright/test';
 
 export const venues = ['OP体育', 'EB体育', 'OP电竞', 'EB真人', 'PP电子', 'OP彩票', '双赢棋牌'] as const;
 export type Venue = typeof venues[number];
+// AI 随机试玩按类型抽场馆，名单以页面为准
+export const kinds = ['体育', '电竞', '彩票', '真人', '电子'];
 export type OddsPolicy = 'off' | 'better' | 'latest' | 'any' | 'unknown' | 'not-shown';
 export type SubmissionKind = 'click' | 'slide';
 export const oddsLabels: Record<OddsPolicy, string> = {

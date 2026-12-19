@@ -11,6 +11,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
+TYPES = "体育,电竞,彩票,真人,电子"
 SPEC = "scenarios/娱乐场馆游戏投注与资金对账/ai.spec.ts"
 BRIDGE = ROOT / ".playwright-mcp/venue-ai"
 SHANGHAI = timezone(timedelta(hours=8))
@@ -69,8 +70,13 @@ def act(bridge, text):
 def start(args, parser):
     if args.sandbox and (args.check or args.production) or not (args.sandbox or args.check or args.production):
         parser.error("新一轮在测试环境加 --sandbox，在生产加 --production。--check 只查后台，不加 --sandbox")
-    if args.only and args.random:
-        parser.error("--only 和 --random 只能选一个")
+    if sum(map(bool, (args.only, args.random, args.types))) > 1:
+        parser.error("--only、--random 和 --types 只能选一个")
+    types = args.types or ("" if args.check or args.only or args.random or not args.production else TYPES)
+    if types and not set(types.split(",")) <= set(TYPES.split(",")):
+        parser.error(f"--types 只能是 {TYPES}")
+    if args.game and (not args.only or "," in args.only):
+        parser.error("--game 要和 --only 一起用，并且只写一个场馆")
     if os.getenv("SCENARIO_TRACE", "") not in ("", "0") or os.getenv("SCENARIO_DRY_RUN", "") not in ("", "0"):
         parser.error("不支持预演或 trace")
     state = read_state(BRIDGE)
@@ -85,6 +91,7 @@ def start(args, parser):
         "AI_TEST_ENV": args.env, "SCENARIO_TRACE": "0", "PYTHONUTF8": "1",
         "SCENARIO_VENUE_AI": "check" if args.check else "new", "SCENARIO_VENUE_RUN": run,
         "SCENARIO_VENUE_ONLY": args.only or "", "SCENARIO_VENUE_RANDOM": str(args.random or ""),
+        "SCENARIO_VENUE_TYPES": types, "SCENARIO_VENUE_GAME": args.game or "",
         "SCENARIO_VENUE_SKIP": args.skip or "", "SCENARIO_VENUE_COUNT": str(args.count),
         "SCENARIO_VENUE_LIMIT": str(args.limit), "SCENARIO_VENUE_SANDBOX": "1" if args.sandbox else "0",
         "SCENARIO_VENUE_EB_REVIEWED": "1" if args.eb_reviewed else "0",
@@ -111,9 +118,11 @@ def main():
     begin.add_argument("--env", default="uat", metavar="环境键")
     begin.add_argument("--sandbox", action="store_true", help="确认使用模拟额度，准许转入和下注")
     begin.add_argument("--production", action="store_true", help="在标记 production = true 的环境运行，确认使用生产测试会员和测试资金")
-    begin.add_argument("--only", help="中文场馆名，多个用英文逗号分隔。不写为全部，顺序随机")
+    begin.add_argument("--only", help="中文场馆名，多个用英文逗号分隔。不写时，测试环境测全部，生产按五个类型各随机一个")
+    begin.add_argument("--types", help="每个类型随机抽一个场馆，用英文逗号分隔，可选 " + TYPES)
+    begin.add_argument("--game", help="只玩这个游戏或比赛，要和 --only 一起用")
     begin.add_argument("--random", type=int, choices=range(1, 8), metavar="N", help="随机抽 N 个场馆")
-    begin.add_argument("--skip", help="不抽这些游戏，多个用英文逗号分隔")
+    begin.add_argument("--skip", help="不抽这些游戏或场馆，多个用英文逗号分隔")
     begin.add_argument("--count", type=int, choices=(1, 2), default=1, help="每个场馆投几笔")
     begin.add_argument("--limit", type=int, choices=range(1, 11), default=10, metavar="1-10", help="单笔上限")
     begin.add_argument("--eb-reviewed", action="store_true", help="已核对 EB 体育历史未决记录，本轮可以测")

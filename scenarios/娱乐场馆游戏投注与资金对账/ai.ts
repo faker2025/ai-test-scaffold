@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Frame, Page } from '@playwright/test';
-import type { Venue } from './model';
 import { localTime, requireSafe } from './run';
 import { safeReason, scrub } from './evidence';
 
@@ -12,11 +11,12 @@ type Point = { x: number; y: number };
 export type Action =
   | ({ do: 'tap'; opens?: boolean } & Point) | ({ do: 'scroll'; dy: number } & Point)
   | { do: 'type'; text: string } | { do: 'key'; key: string } | { do: 'wait'; seconds: number }
-  | { do: 'pick'; options: ({ name: string } & Point)[] }
+  | { do: 'venue' | 'pick'; options: ({ name: string } & Partial<Point>)[] }
   | ({ do: 'bet'; stake: number; toX?: number; toY?: number } & Point)
   | { do: 'finish'; note?: string } | { do: 'problem'; reason: string };
-export type Bet = { venue: Venue; game: string; stake: number; at: number; seen: boolean };
-export type Visit = { venue: Venue; from: number; to: number; bets: Bet[]; picks: string[]; note?: string;
+export type Bet = { venue: string; game: string; stake: number; at: number; seen: boolean };
+// kind 为按类型随机时的类型，抽中场馆前 venue 为空
+export type Visit = { kind?: string; venue: string; from: number; to: number; bets: Bet[]; picks: string[]; note?: string;
   problem?: string; picture?: string; silent?: boolean; returned?: boolean };
 
 // 和执行的 AI 用文件交接，每一步一问一答。alive 每 5 秒更新，脚本中断时对方能发现，不会一直等。
@@ -113,14 +113,17 @@ async function stakeSeen(page: Page, stake: number) {
   return items.some(i => (i.text.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) ?? []).some(n => Number(n) === stake));
 }
 
+export const visitName = (v: Pick<Visit, 'kind' | 'venue'>) => v.kind ? v.kind + '（' + (v.venue || '没抽到场馆') + '）' : v.venue;
+const same = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+
 type Options = {
   bridge: Pick<Bridge, 'ask'>; count: number; limit: number; skip: readonly string[]; maxSteps?: number; settle?: number;
   shot: (label: string) => Promise<string>; record: (bet: Bet) => void; log: (note: string) => void;
-  random?: (n: number) => number; real?: boolean;
+  random?: (n: number) => number; real?: boolean; kind?: string; game?: string; skipVenues?: readonly string[]; chose?: (venue: string) => void;
 };
 
-export async function playVenue(page: Page, venue: Venue, o: Options): Promise<Visit> {
-  const visit: Visit = { venue, from: Date.now(), to: Date.now(), bets: [], picks: [] };
+export async function playVenue(page: Page, venue: string, o: Options): Promise<Visit> {
+  const visit: Visit = { ...(o.kind ? { kind: o.kind } : {}), venue, from: Date.now(), to: Date.now(), bets: [], picks: [] };
   const size = page.viewportSize()!;
   const point = (p: Partial<Point>): Point => {
     requireSafe(Number.isFinite(p.x) && Number.isFinite(p.y) && p.x! >= 0 && p.y! >= 0 && p.x! < size.width && p.y! < size.height,
@@ -135,6 +138,21 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
     }
     return visit;
   };
+  // 由脚本随机抽。抽中的不在当前画面时没有坐标，让 AI 滚动找到后再点
+  const draw = async (action: { options: ({ name: string } & Partial<Point>)[] }, skip: readonly string[], only?: string) => {
+    requireSafe(Array.isArray(action.options) && action.options.length && action.options.every(i => typeof i.name === 'string' && i.name.trim()), '需要 options，每项有 name，在画面里的再加 x、y');
+    const options = action.options.filter(i => !skip.some(s => same(i.name).includes(same(s))) && (!only || same(i.name).includes(same(only))));
+    requireSafe(options.length, only ? '没有指定的「' + only + '」，请滚动或搜索后重新列' : '这些都在跳过名单里，请滚动后重新列');
+    const chosen = options[(o.random ?? randomInt)(options.length)];
+    const name = scrub(chosen.name).slice(0, 40);
+    const shown = chosen.x !== undefined || chosen.y !== undefined;
+    if (shown) {
+      const p = point(chosen);
+      await checkTap(page, p, true);
+      await page.mouse.click(p.x, p.y);
+    }
+    return { name, told: '从 ' + options.length + ' 个里抽中「' + name + '」' + (shown ? '并已点击' : '，它不在画面里，请滚动找到它并点开，不要换成别的') };
+  };
   let feedback = '';
   let unseen: number | undefined;
   const steps = o.maxSteps ?? 45;
@@ -143,8 +161,9 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
     const items = await visibleItems(page);
     const left = o.count - visit.bets.length;
     const action = await o.bridge.ask([
-      '【' + venue + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
-      left ? '目标：从「娱乐」进入 ' + venue + '，用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台），再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。'
+      '【' + visitName(visit) + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
+      !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
+        : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。'
         : '已投满。看清结果后用 finish 结束，不要再投。',
       ...(feedback ? ['上一步：' + feedback] : []),
       '截图：' + picture,
@@ -183,18 +202,20 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
           requireSafe(action.seconds > 0 && action.seconds <= 30, '每次等待 1 至 30 秒');
           await page.waitForTimeout(action.seconds * 1000);
           break;
+        case 'venue': {
+          requireSafe(!visit.venue, '场馆已定为 ' + visit.venue + '，不能再换。进不去就用 problem 写明原因');
+          const { name, told } = await draw(action, [...o.skip, ...(o.skipVenues ?? [])]);
+          visit.venue = name;
+          o.chose?.(name);
+          o.log(feedback = told);
+          break;
+        }
         case 'pick': {
-          requireSafe(Array.isArray(action.options) && action.options.length && action.options.every(i => typeof i.name === 'string' && i.name.trim()), 'pick 需要 options，每项有 name、x、y');
+          requireSafe(visit.venue, '先用 venue 随机抽场馆');
           requireSafe(!visit.bets.length, '已经投注，不能再换游戏');
-          const options = action.options.filter(i => !o.skip.some(s => i.name.includes(s)));
-          requireSafe(options.length, '这些游戏都在跳过名单里，请滚动后重新列');
-          const chosen = options[(o.random ?? randomInt)(options.length)];
-          const p = point(chosen);
-          await checkTap(page, p, true);
-          await page.mouse.click(p.x, p.y);
-          visit.picks.push(scrub(chosen.name).slice(0, 40));
-          feedback = '从 ' + options.length + ' 个里抽中「' + visit.picks.at(-1) + '」并已点击';
-          o.log(feedback);
+          const { name, told } = await draw(action, o.skip, o.game);
+          visit.picks.push(name);
+          o.log(feedback = told);
           break;
         }
         case 'bet': {
@@ -210,7 +231,7 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
             unseen = action.stake;
             throw Error('页面文字里找不到 ' + action.stake + ' 元，还没投注。重新看截图上的总额，确认无误再发一次同样的 bet，不对就先改金额');
           }
-          const bet: Bet = { venue, game: visit.picks.at(-1)!, stake: action.stake, at: Date.now(), seen };
+          const bet: Bet = { venue: visit.venue, game: visit.picks.at(-1)!, stake: action.stake, at: Date.now(), seen };
           // 先记账再点，点击报错也算投过，避免重复投注
           o.record(bet);
           visit.bets.push(bet);
@@ -234,7 +255,7 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
           requireSafe(typeof action.reason === 'string' && action.reason.trim(), 'problem 需要 reason');
           return end(scrub(action.reason).slice(0, 200));
         default:
-          throw Error('不支持的动作，可用 tap、scroll、type、key、wait、pick、bet、finish、problem');
+          throw Error('不支持的动作，可用 tap、scroll、type、key、wait、venue、pick、bet、finish、problem');
       }
     } catch (e) {
       feedback = '没有执行完：' + safeReason(e);
@@ -245,17 +266,18 @@ export async function playVenue(page: Page, venue: Venue, o: Options): Promise<V
 }
 
 type Row = { id: string; at: number; amount: number };
-export type Check = { missing: Bet[]; extra: Row[] };
+export type Check = { missing: Bet[]; extra: Row[]; total: number; latest?: Row };
 
 // 后台按金额和投注时间逐笔认单。多出来的注单说明有没记到账的投注，或读错了金额。
 export function matchBets(visit: Pick<Visit, 'from' | 'to' | 'bets'>, rows: readonly Row[]): Check {
   const free = [...rows].sort((a, b) => a.at - b.at);
+  const latest = free.at(-1);
   const missing = visit.bets.filter(bet => {
     const i = free.findIndex(r => r.amount === bet.stake && r.at - bet.at >= -30_000 && r.at - bet.at <= 120_000);
     if (i >= 0) free.splice(i, 1);
     return i < 0;
   });
-  return { missing, extra: free.filter(r => r.at >= visit.from - 5_000 && r.at <= visit.to + 60_000) };
+  return { missing, extra: free.filter(r => r.at >= visit.from - 5_000 && r.at <= visit.to + 60_000), total: rows.length, latest };
 }
 
 export function finalReport(title: string, count: number, visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>,
@@ -266,24 +288,27 @@ export function finalReport(title: string, count: number, visits: readonly Visit
     const check = checks.get(v);
     const order = typeof check === 'string' ? '后台未核：' + check
       : !check ? '后台未核' : [
-        check.missing.length ? '后台没查到 ' + check.missing.length + ' 笔' : v.bets.length ? '后台全部查到' : '后台无注单',
+        check.missing.length ? '后台没查到 ' + check.missing.length + ' 笔（当天该场馆共 ' + check.total + ' 笔' +
+          (check.latest ? '，最新一笔 ' + localTime(check.latest.at) + '，' + check.latest.amount + ' 元' : '') + '）' : v.bets.length ? '后台全部查到' : '后台无注单',
         ...(check.extra.length ? ['后台多出 ' + check.extra.length + ' 笔（' + check.extra.map(r => r.amount + ' 元').join('、') + '），待查'] : []),
       ].join('，');
     const ok = !v.problem && v.returned !== false && v.bets.length === count && typeof check === 'object' && !check.missing.length && !check.extra.length;
     if (!ok) failed.push(v);
-    // 后台没查成时列出每笔，供人工核对
-    const wait = !ok && !v.problem && v.returned !== false && v.bets.length === count && typeof check !== 'object';
+    // 后台没查到的逐笔列出，注单晚到不算失败
+    const late = typeof check === 'object' ? check.missing : v.bets;
+    const wait = late.length > 0 && !v.problem && v.returned !== false && v.bets.length === count &&
+      !(typeof check === 'object' && check.extra.length);
     if (wait) unchecked++;
-    const manual = typeof check === 'object' ? '' : v.bets.map(b => '\n  待核：' + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元').join('');
-    return '- ' + (ok ? '✅ ' : wait ? '⏳ ' : '❌ ') + v.venue + '：' + (v.picks.length ? '抽中「' + v.picks.at(-1) + '」，' : '没抽到游戏，') +
+    const manual = late.map(b => '\n  待核：' + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元').join('');
+    return '- ' + (ok ? '✅ ' : wait ? '⏳ ' : '❌ ') + visitName(v) + '：' + (v.picks.length ? '抽中「' + v.picks.at(-1) + '」，' : '没抽到游戏，') +
       '投注 ' + v.bets.length + '/' + count + ' 笔共 ' + v.bets.reduce((sum, b) => sum + b.stake, 0) + ' 元，' + order +
       (v.returned === false ? '，余额未确认收回' : '') + (v.note ? '，' + v.note : '') +
       (v.problem ? '\n  问题：' + v.problem + (v.picture ? '\n  截图：' + v.picture : '') : '') + manual;
   });
-  const again = failed.filter(v => v.problem && !v.bets.length).map(v => v.venue);
+  const again = failed.filter(v => v.problem && !v.bets.length).map(visitName);
   const ok = visits.length > 0 && !failed.length && !notes.length;
   return { ok, text: [
-    '结果：' + (ok ? 'PASS' : unchecked && unchecked === visits.length && !notes.length ? '前台完成，后台待人工核对' : visits.some(v => v.bets.length) ? '部分完成' : '未完成'), title, ...lines, ...notes.map(n => '- ⚠️ ' + n),
+    '结果：' + (ok ? 'PASS' : unchecked && unchecked === visits.length && !notes.length ? '前台完成，后台待核对' : visits.some(v => v.bets.length) ? '部分完成' : '未完成'), title, ...lines, ...notes.map(n => '- ⚠️ ' + n),
     ...(again.length ? ['请问执行者：' + again.join('、') + ' 要不要换一个游戏再试？'] : []), '完成时间：' + localTime(),
   ].join('\n') };
 }
