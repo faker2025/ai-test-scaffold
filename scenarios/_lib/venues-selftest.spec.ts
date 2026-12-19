@@ -128,7 +128,7 @@ test('S5 钱包已清但 S6 超时，两个场景都必须等原单核齐，重�
   const partial = matched([j.attempts[0]]);
   await expect(verifyOrders(venue, j.attempts, { log: () => {} },
     async () => ({ ...partial, matched: 1, summary: '只匹配首单' }), undefined,
-    { now: () => j.attempts[1].at + 31 * 60_000, wait: async () => {} })).rejects.toThrow(/未逐笔匹配/);
+    () => j.attempts[1].at + 31 * 60_000)).rejects.toThrow(/未逐笔匹配/);
   expect(() => j.confirmOrders(venue, partial)).toThrow(/未逐笔核齐/);
   expect(read().outstanding).toEqual([]);
   expect(read().unverifiedOrders).toHaveLength(2);
@@ -731,7 +731,7 @@ test('汇总查单才出现价差时可凭证据单独核实已受理单，不�
 });
 
 test('公告、支付密码、微软令牌、只读开关及钱包基线', async ({ page }) => checkWallet(page));
-test('查单立即执行，再按末笔时间加 5、15、30 分钟复查，命中即停', async () => checkVerify());
+test('查单立即执行，各场馆轮流每分钟复查，命中即停，最多到末笔后 30 分钟', async () => checkVerify());
 test('体育、电竞仅赛前单项，受理、盘口变化和重复保护', async ({ page }) => checkSports(page));
 test('EB 体育按控件识别点击或向右滑动，未知、遮挡、混合控件零提交', async ({ page }) => checkEbSubmission(page));
 test('EB 体育模拟早盘面板按金额预检后单次滑动并核对回执', async ({ page }) => checkEbSlidingPanel(page));

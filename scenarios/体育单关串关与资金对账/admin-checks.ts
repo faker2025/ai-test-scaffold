@@ -86,7 +86,7 @@ export async function checkAdmin(page?: Page) {
     return { result, times };
   };
   for (const [visible, start, expected] of [
-    [0, 0, [0, 0]], [5, 0, [0, 0, 5, 5]], [13, 7, [7, 7, 15, 15]],
+    [0, 0, [0, 0]], [2, 0, [0, 0, 1, 1, 2, 2]], [8, 7.5, [7.5, 7.5, 8, 8]],
   ] as const) {
     const p = poll(visible, start);
     await p.result;
@@ -94,7 +94,7 @@ export async function checkAdmin(page?: Page) {
   }
   const absent = poll(Infinity);
   await assert.rejects(absent.result, /禁止补投/);
-  assert.deepEqual(absent.times, [0, 0, 5, 5, 15, 15, 30, 30]);
+  assert.deepEqual(absent.times, Array.from({ length: 62 }, (_, i) => Math.floor(i / 2)));
   const late = poll(Infinity, 31);
   await assert.rejects(late.result, /禁止补投/);
   assert.deepEqual(late.times, [31, 31]);

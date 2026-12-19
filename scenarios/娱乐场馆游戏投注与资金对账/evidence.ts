@@ -3,6 +3,19 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
 import { describe, localTime, type Plan } from './run';
 
+// 投注结束、后台还没核完时先报的一行结果
+export function frontSummary(venues: readonly Venue[], count: number, attempts: readonly Attempt[], errors: readonly string[]) {
+  const line = (venue: Venue) => {
+    const of = (status: Attempt['status']) => attempts.filter(a => a.venue === venue && a.status === status);
+    const accepted = of('accepted');
+    const pending = of('pending').length;
+    return venue + ' 受理 ' + accepted.length + '/' + count + ' 笔共 ' + accepted.reduce((sum, a) => sum + a.amount, 0) + ' 元' +
+      (pending ? '，待核 ' + pending + ' 笔' : '');
+  };
+  return venues.map(line).join('；') +
+    (errors.length ? '。问题：' + errors.map(e => e.split(' | ').filter((_, i) => i === 1 || i === 3).join(' ')).join('；') : '');
+}
+
 // 仅存于本轮私有输出目录。主动留证，禁用未打码的默认失败截图和 trace。
 export class Evidence {
   lines: string[] = [];

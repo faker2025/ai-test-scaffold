@@ -22,32 +22,43 @@ export async function verify(page: Page, venue: Venue, fallback: string, attempt
 type QueryResult = Matches & { matched: number; summary: string };
 type Clock = { now(): number; wait(ms: number): Promise<void> };
 
-export const reviewTimes = (last: number) => [5, 15, 30].map(minutes => last + minutes * 60_000);
+const minute = 60_000;
+const patience = 30 * minute;
+// 体育场景按末笔时间每分钟复查一次，最多 30 分钟
+export const reviewTimes = (last: number) => Array.from({ length: patience / minute }, (_, i) => last + (i + 1) * minute);
+export const reviewDeadline = (attempts: readonly Attempt[]) =>
+  Math.max(...attempts.map(a => a.placedAt ?? a.startAt ?? a.at)) + patience;
 
-// 首查立即执行。后续按末笔实际时间计算绝对节点，查单用时和已错过的节点都不再追加等待。
+// 只查一次。没核齐且未满 30 分钟时返回 retry，由 pollVenues 下一轮再查。
 export async function verifyOrders(venue: Venue, attempts: readonly Attempt[], evidence: Pick<Evidence, 'log'>,
-    query: () => Promise<QueryResult>, inFlight?: Attempt, clock: Clock = { now: Date.now, wait: delay }) {
-  const last = Math.max(...attempts.map(a => a.placedAt ?? a.startAt ?? a.at));
-  const deadlines = reviewTimes(last);
-  for (;;) {
-    const rows = await query();
-    evidence.log('S6 ' + venue, '观察', rows.summary);
-    if (!attempts.length) {
-      evidence.log('CP6-2 ' + venue, 'SKIP', '只核对查询条件和会员归属，没有本轮待匹配流水');
-      return;
-    }
-    if (ordersVerified(attempts, rows, inFlight)) {
-      const absent = attempts.filter(a => a.status === 'not-booked').length;
-      const manualPrice = attempts.some(a => a.status === 'booked' && a.previewOdds !== undefined);
-      evidence.log('CP6-2 ' + venue, manualPrice ? '观察' : 'PASS', (attempts.length - absent) + ' 笔逐笔匹配' +
-        (manualPrice ? '，含人工登记的注单，仅核实入账，不判赔率通过' : '') +
-        (absent ? '，人工未入账 ' + absent + ' 笔未见冲突记录' : ''));
-      return rows;
-    }
-    const now = clock.now();
-    while (deadlines.length && deadlines[0] <= now) deadlines.shift();
-    const next = deadlines.shift();
-    requireSafe(next !== undefined, '复查后仍未逐笔匹配，保留原流水，不补投');
-    await clock.wait(next - now);
+    query: () => Promise<QueryResult>, inFlight?: Attempt, now = Date.now): Promise<QueryResult | 'retry' | undefined> {
+  const rows = await query();
+  evidence.log('S6 ' + venue, '观察', rows.summary);
+  if (!attempts.length) {
+    evidence.log('CP6-2 ' + venue, 'SKIP', '只核对查询条件和会员归属，没有本轮待匹配流水');
+    return;
+  }
+  if (!ordersVerified(attempts, rows, inFlight)) {
+    requireSafe(now() < reviewDeadline(attempts), '复查后仍未逐笔匹配，保留原流水，不补投');
+    return 'retry';
+  }
+  const absent = attempts.filter(a => a.status === 'not-booked').length;
+  const manualPrice = attempts.some(a => a.status === 'booked' && a.previewOdds !== undefined);
+  evidence.log('CP6-2 ' + venue, manualPrice ? '观察' : 'PASS', (attempts.length - absent) + ' 笔逐笔匹配' +
+    (manualPrice ? '，含人工登记的注单，仅核实入账，不判赔率通过' : '') +
+    (absent ? '，人工未入账 ' + absent + ' 笔未见冲突记录' : ''));
+  return rows;
+}
+
+// 各场馆轮流查，没核齐的下一分钟再查。先出结果的先通过，不等前面的场馆。
+export async function pollVenues<T>(jobs: readonly T[], check: (job: T) => Promise<'retry' | 'done'>,
+    clock: Clock = { now: Date.now, wait: delay }) {
+  while (jobs.length) {
+    const started = clock.now();
+    const left: T[] = [];
+    for (const job of jobs) if (await check(job) === 'retry') left.push(job);
+    jobs = left;
+    const wait = started + minute - clock.now();
+    if (jobs.length && wait > 0) await clock.wait(wait);
   }
 }

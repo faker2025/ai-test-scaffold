@@ -8,15 +8,15 @@ import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, recoverAll, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
-import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
-import { verify } from './verify';
+import { amounts, describe, type Journal, ledgerRoot, isTestHost, localDay, localTime, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
+import { pollVenues, reviewDeadline, verify } from './verify';
 import { isSports } from './accounting';
 import { needsQuery, switchStatus, type Matches } from './review';
 import { playLottery } from './lottery';
 import { playLive, prepareF08 } from './live';
 import { playSports, prepareSports } from './sports';
 import { playSlots } from './slots';
-import { Evidence } from './evidence';
+import { Evidence, frontSummary } from './evidence';
 import { openSession } from './session';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
@@ -230,15 +230,21 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
     }
     // 汇总复查按各笔真实投注时间筛选，包含跨日窗口。核清后补核等待中的钱包。
     const priceReview = candidate?.status === 'booked' && candidate.previewOdds !== undefined ? candidate : undefined;
-    for (const job of jobs) {
+    if (write && !plan.prepare) {
+      const open = journal!.attempts.filter(needsQuery);
+      evidence.log('[前台完成]', '观察', frontSummary(plan.only, plan.count, journal!.attempts, evidence.errors) +
+        (open.length ? '。后台核对中，最晚到 ' + localTime(reviewDeadline(open)) : ''));
+    }
+    await pollVenues(jobs, async job => {
       if (priceReview && !job.attempts.includes(priceReview)) {
         evidence.log('S6 ' + job.venue, 'SKIP', '本次仅人工核对指定赔率异常单，其他流水状态不变');
-        continue;
+        return 'done';
       }
-      await test.step('S6 ' + job.venue + ' 只读核单', async () => {
+      return test.step('S6 ' + job.venue + ' 只读核单', async () => {
         try {
           const pending = candidate ? undefined : journal?.settleable(job.venue);
           const rows = await verify(admin, job.venue, job.fallback, job.attempts, evidence, pending, priceReview);
+          if (rows === 'retry') return 'retry';
           if (rows && pending) {
             journal!.settle(job.venue, rows);
             evidence.log('S6 ' + job.venue, '观察', '待核的一笔' + (pending.before === undefined ? '没有前台回执，' : '') + '后台唯一匹配且赔率一致，已自动结案');
@@ -257,8 +263,9 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
           await evidence.failed(admin, '6', job.venue, true);
           evidence.log('S6 ' + job.venue, 'BLOCKED', safeReason(e));
         }
+        return 'done';
       });
-    }
+    });
     if (evidence.errors.length) throw Error('存在阻塞，请查看本轮执行记录。禁止重复提交');
     if (plan.resolution) {
       requireSafe(candidate && journal && reviewRows, '缺少人工结案对应的后台复核结果');
