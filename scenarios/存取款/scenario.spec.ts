@@ -18,6 +18,7 @@ import { lockRun } from '../_lib/run-lock';
 import * as fs from 'node:fs';
 import { loginAdmin, DEFAULT_ADMIN_STORAGE } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
+import { watchApi } from '../_lib/api-watch';
 import { resolveMembers, type Members } from './members';
 import { WITHDRAWALS, WITHDRAW_AMOUNT, affordable, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText, type Withdrawal } from './withdrawals';
 
@@ -59,6 +60,8 @@ function pick<T>(items: T[], rand: () => number, min = 2, max = 3): T[] {
 
 // ---------- 公共 ----------
 let members: Members; // 每次运行前由 resolveMembers 确定
+let apiError: ReturnType<typeof watchApi> = () => '';
+const RECORD_API = /^\/api\/history\//;
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
 
 /** 登录时的「身份验证」：选微软安全令牌，按配置的密钥现算动态码；只提交一次，不重试，避免触发锁定 */
@@ -185,7 +188,10 @@ async function latestRecord(page: Page, kind: Kind, label: string, index = 0, si
   for (;;) {
     await times.or(empty).first().waitFor({ timeout: 75_000 }).catch(() => {});
     if (!(await empty.isVisible())) break;
-    if (Date.now() >= emptyUntil) throw new Error(`${label}：交易记录显示「暂无数据」${since ? '，提交后 150 秒仍没有订单，很可能没有生成，请到后台确认' : ''}`);
+    if (Date.now() >= emptyUntil) {
+      const bad = apiError(RECORD_API);
+      throw new Error(`${label}：${bad ? `交易记录接口失败（${bad}），页面显示的「暂无数据」不可信` : '交易记录显示「暂无数据」'}${since ? '；提交后 150 秒没有读到订单，是否生成请到后台确认' : ''}`);
+    }
     await page.waitForTimeout(5_000);
     await page.reload();
   }
@@ -365,10 +371,12 @@ test('存取款', async ({ page, browser }, testInfo) => {
   // 弹窗兜底第 1 层：已登记弹窗在每次操作前自动关闭（登记表见 _lib/popups.ts）；
   // 第 2 层只在页面入口 dismissPopups() 处清扫，不在提交步骤上自动关弹窗
   await installPopupGuard(page);
+  apiError = watchApi(page);
 
   /** 失败马上输出，运行中就能看到，不等到最后 */
-  const fail = (msg: string) => { failures.push(msg); console.log(`[失败] ${msg}`); };
-  /** 会员登录失效后，后面的页面都加载不出来，不再继续提交 */
+  const withApi = (msg: string) => msg + (apiError() && !msg.includes('接口失败') ? `｜接口失败：${apiError()}` : '');
+  const fail = (msg: string) => { failures.push(withApi(msg)); console.log(`[失败] ${withApi(msg)}`); };
+  /** 会员登录失效，或交易记录接口一直失败时，提交了也核对不了，不再继续提交 */
   let lost = '';
   const checkLogin = async () => {
     const text = await page.locator('body').innerText({ timeout: 3_000 }).catch(() => '');
@@ -377,6 +385,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
     const out = await seen(page.getByText('登录已过期', { exact: true }))
       || ((await seen(page.getByRole('button', { name: '登录', exact: true }))) && (await seen(page.getByRole('button', { name: '注册', exact: true }))));
     if (!lost && out) fail(lost = '会员登录已失效（可能在别处登录了同一账号），后面的存取款和互转没有执行');
+    else if (!lost && apiError(RECORD_API)) fail(lost = `交易记录接口失败（${apiError(RECORD_API)}），提交后无法核对，后面的存取款和互转没有执行`);
   };
   /** 一段出错只记下来，后面的段照常跑；测试结束时仍判失败 */
   const keepGoing = async (what: string, fn: () => Promise<void>) => {
@@ -465,7 +474,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       const needBank = !withdrawOnly && !!bank && !(await hasCompletedBankWithdraw(page, 15_000));
       if (needBank && !chosen.includes(bank!)) chosen = [...chosen.slice(0, -1), bank!];
 
-      if (!chosen.length) withdrawBlocked = '没有可用的提现方式';
+      if (!chosen.length) withdrawBlocked = withApi('没有可用的提现方式');
       else if (!walletsRead) withdrawBlocked = '没读到钱包余额，无法核对取款';
       else {
         const { run, skipped } = affordable(chosen, wallets0.center, left ? Number(left[1]) : Infinity, needBank);
@@ -702,7 +711,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         const deadline = Date.now() + 10 * 60_000;
         while (!ready && Date.now() < deadline) ready = await hasCompletedBankWithdraw(page, 15_000); // 状态不会自己更新，重新打开页面才能看到审核结果
       }
-      if (!ready) return void blocked('付款会员近 90 天没有已完成的银行卡提现，不能互转；请先提现并在后台审核通过');
+      if (!ready) return void blocked(withApi('付款会员近 90 天没有已完成的银行卡提现，不能互转；请先提现并在后台审核通过'));
       const before = await readWallets(page);
       if (before.center < TRANSFER_AMOUNT) return void blocked('余额不足，请在后台给付款会员补余额');
 
