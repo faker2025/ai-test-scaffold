@@ -75,7 +75,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       requireSafe(mode === 'check' || process.env.SCENARIO_VENUE_SANDBOX === '1', '需要本轮模拟额度授权');
     }
     requireSafe(/^\d{8}-\d{6}$/.test(run), '轮次应为 YYYYMMDD-HHMMSS');
-    requireSafe([1, 2].includes(count) && limit >= 1 && limit <= 10, '每场 1 或 2 笔，单笔上限 1 至 10');
+    requireSafe([1, 2].includes(count) && limit >= 1 && limit <= 20, '每场 1 或 2 笔，单笔上限 1 至 20');
     preflight();
     // 生产后台的图片验证码不做自动识别，要有人在窗口里输入才查
     const checkAdmin = !real || process.env.ADMIN_MANUAL_CAPTCHA === '1';

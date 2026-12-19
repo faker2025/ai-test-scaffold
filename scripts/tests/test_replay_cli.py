@@ -60,6 +60,7 @@ class ReplayCliTest(unittest.TestCase):
         child = invoke("--sandbox", "--random", "2", env={"TESTENV_NAME": "old", "SCENARIO_VENUE_ONLY": "OP体育"})
         self.assertEqual((child["SCENARIO_VENUE_AI"], child["SCENARIO_VENUE_RANDOM"], child["SCENARIO_VENUE_ONLY"]), ("new", "2", ""))
         self.assertNotIn("TESTENV_NAME", child)
+        self.assertEqual(child["SCENARIO_VENUE_LIMIT"], "20")
         self.assertNotIn("AI_TEST_PRODUCTION", invoke("--sandbox", env={"AI_TEST_PRODUCTION": "uat"}))
         real = invoke("--env", "prod", "--production", "--only", "PP电子", "--limit", "5")
         self.assertEqual((real["AI_TEST_PRODUCTION"], real["SCENARIO_VENUE_SANDBOX"], real["SCENARIO_VENUE_LIMIT"]), ("prod", "0", "5"))
@@ -70,7 +71,7 @@ class ReplayCliTest(unittest.TestCase):
         self.assertEqual(invoke("--sandbox", "--only", "PP电子", "--game", "丧尸列车")["SCENARIO_VENUE_GAME"], "丧尸列车")
         self.assertEqual(invoke("--check", "20261220-120000")["SCENARIO_VENUE_SANDBOX"], "0")
         for args, env in (([], {}), (["--check", "20261220-120000", "--sandbox"], {}),
-                          (["--sandbox", "--only", "PP电子", "--random", "1"], {}), (["--sandbox", "--limit", "11"], {}),
+                          (["--sandbox", "--only", "PP电子", "--random", "1"], {}), (["--sandbox", "--limit", "21"], {}),
                           (["--sandbox", "--production"], {}),
                           (["--sandbox", "--types", "棋牌"], {}), (["--sandbox", "--types", "电子", "--only", "PP电子"], {}),
                           (["--sandbox", "--game", "甲"], {}), (["--sandbox", "--only", "PP电子,OP彩票", "--game", "甲"], {})):

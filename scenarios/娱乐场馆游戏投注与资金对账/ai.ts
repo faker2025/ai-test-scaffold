@@ -163,7 +163,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
     const action = await o.bridge.ask([
       '【' + visitName(visit) + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
       !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
-        : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。'
+        : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。最低额超过上限就换一个游戏重新 pick，都超过再用 problem 写明最低额。'
         : '已投满。看清结果后用 finish 结束，不要再投。',
       ...(feedback ? ['上一步：' + feedback] : []),
       '截图：' + picture,
