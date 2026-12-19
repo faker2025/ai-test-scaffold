@@ -7,10 +7,10 @@ import { loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
-import { Bridge, finalReport, matchBets, playVenue, visitName, type Bet, type Check, type Visit } from './ai';
+import { Bridge, finalReport, matchBets, orderProgress, playVenue, visitName, type Bet, type Check, type Visit } from './ai';
 import { Evidence, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
-import { ledgerRoot, localDay, requireSafe, requireTestEnv, type Plan } from './run';
+import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
 import { pollVenues } from './verify';
 import { baseline, loginMember, openCard, openVenue, recoverAll } from './wallet';
@@ -156,7 +156,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         }
       }
       await bridge.say('note', '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
-        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到就出报告，最多 ' + wait + ' 分钟' : '。后台待人工核对'));
+        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : '。后台待人工核对'));
     }
 
     if (checkAdmin) try {
@@ -164,6 +164,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       const admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined });
       const deadline = Date.now() + wait * 60_000;
+      let told = '';
       await pollVenues(visits, async visit => {
         const venue = registered(visit);
         if (!venue) {
@@ -176,6 +177,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           const { headers, cells } = await readOrderTable(admin, venue, member, days, masks => evidence.shot(admin, venue, true)('cp-6-1-query', masks));
           const check = matchBets(visit, validatedOrders(venue, member, days, headers, cells).records);
           checks.set(visit, check);
+          // 查到一笔报一笔，没变化不重复报
+          const progress = mode === 'check' ? '' : orderProgress(visits, checks);
+          if (progress && progress !== told) {
+            told = progress;
+            await bridge.say('note', progress + '\n没查到的继续每分钟查一次，最晚 ' + localTime(deadline) + ' 出最终报告');
+          }
           return mode !== 'check' && check.missing.length && Date.now() < deadline ? 'retry' : 'done';
         } catch (e) {
           checks.set(visit, safeReason(e));

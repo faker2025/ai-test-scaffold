@@ -380,6 +380,26 @@ export function matchBets(visit: Pick<Visit, 'from' | 'to' | 'bets'>, rows: read
   return { missing, extra: free.filter(r => r.at >= visit.from - 5_000 && r.at <= visit.to + 60_000), total: rows.length, latest };
 }
 
+const rowsSeen = (check: Check) => '当天该场馆共 ' + check.total + ' 笔' +
+  (check.latest ? '，最新一笔 ' + localTime(check.latest.at) + '，' + check.latest.amount + ' 元' : '');
+
+// 查后台期间的进展，逐笔写明查到没有。全部场馆查过一遍才有内容，都核完就不用再报
+export function orderProgress(visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>) {
+  const bet = visits.filter(v => v.bets.length);
+  if (!bet.every(v => checks.has(v))) return '';
+  const waiting = (v: Visit) => { const c = checks.get(v)!; return typeof c === 'object' ? c.missing : []; };
+  if (!bet.some(v => waiting(v).length)) return '';
+  const total = bet.reduce((n, v) => n + v.bets.length, 0);
+  const found = bet.reduce((n, v) => n + (typeof checks.get(v) === 'object' ? v.bets.length - waiting(v).length : 0), 0);
+  return ['[核单进展] 已查到 ' + found + '/' + total + ' 笔', ...bet.flatMap(v => {
+    const check = checks.get(v)!;
+    if (typeof check === 'string') return ['- ⚠️ ' + visitName(v) + '：没法自动核对，' + check];
+    return [...v.bets.map(b => '- ' + (check.missing.includes(b) ? '⏳ 没查到 ' : '✅ 已查到 ') + visitName(v) + '「' + b.game + '」' + b.stake + ' 元，' + localTime(b.at)),
+      ...(check.missing.length ? ['  后台' + rowsSeen(check)] : []),
+      ...(check.extra.length ? ['- ⚠️ ' + visitName(v) + ' 后台多出 ' + check.extra.map(r => r.amount + ' 元').join('、') + '，待查'] : [])];
+  })].join('\n');
+}
+
 export function finalReport(title: string, count: number, visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>,
     notes: readonly string[]) {
   const failed: Visit[] = [];
@@ -388,8 +408,7 @@ export function finalReport(title: string, count: number, visits: readonly Visit
     const check = checks.get(v);
     const order = typeof check === 'string' ? '后台未核：' + check
       : !check ? '后台未核' : [
-        check.missing.length ? '后台没查到 ' + check.missing.length + ' 笔（当天该场馆共 ' + check.total + ' 笔' +
-          (check.latest ? '，最新一笔 ' + localTime(check.latest.at) + '，' + check.latest.amount + ' 元' : '') + '）' : v.bets.length ? '后台全部查到' : '后台无注单',
+        check.missing.length ? '后台没查到 ' + check.missing.length + ' 笔（' + rowsSeen(check) + '）' : v.bets.length ? '后台全部查到' : '后台无注单',
         ...(check.extra.length ? ['后台多出 ' + check.extra.length + ' 笔（' + check.extra.map(r => r.amount + ' 元').join('、') + '），待查'] : []),
       ].join('，');
     const ok = !v.problem && v.returned !== false && v.bets.length === count && typeof check === 'object' && !check.missing.length && !check.extra.length;

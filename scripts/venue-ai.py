@@ -39,7 +39,8 @@ def wait_next(bridge, after, patience=100, stale=60):
         if alive.exists() and time.time() - alive.stat().st_mtime > stale:
             return "[中断] 脚本已经停止，没有最终报告。把最后一步的内容和 start 的输出告诉发起人，再用 start --check 查后台", True
         if time.time() >= end:
-            return ("[等待] 脚本仍在运行，请再运行 next" if alive.exists()
+            last = f"\n目前进展（已报过的不用重复发，被问到时照这个回答）：\n{state['text']}" if state and state["kind"] == "note" else ""
+            return ("[等待] 脚本仍在运行，请再运行 next" + last if alive.exists()
                     else "[等待] 脚本还没启动。再运行 next，仍然这样就看 start 的输出"), False
         time.sleep(0.3)
 

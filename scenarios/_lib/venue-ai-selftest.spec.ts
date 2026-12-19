@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
-import { finalReport, matchBets, playVenue, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
+import { finalReport, matchBets, orderProgress, playVenue, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
 
@@ -217,6 +217,15 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
   const late = finalReport('t', 2, [visit], new Map([[visit, matchBets(visit, [row('1', 2000)])]]), []);
   expect(late.text).toMatch(/前台完成，后台待核对[\s\S]*⏳[\s\S]*没查到 1 笔（当天该场馆共 1 笔，最新一笔 .+，4 元）\n  待核：/);
   expect(late.text.match(/待核：/g)).toHaveLength(1);
+  // 核单过程中逐笔报查到和没查到的
+  const other: Visit = { ...visit, venue: 'OP体育', picks: ['丙'], bets: [{ ...bet(0, 10), venue: 'OP体育', game: '丙' }] };
+  const half = matchBets(visit, [row('1', 2000)]);
+  expect(orderProgress([visit, other], new Map([[visit, half]]))).toBe(''); // 还没查完一遍
+  const progress = orderProgress([visit, other], new Map([[visit, half], [other, matchBets(other, [row('3', 1000, 10)])]]));
+  expect(progress).toContain('已查到 2/3 笔');
+  expect(progress.match(/✅/g)).toHaveLength(2);
+  expect(progress).toMatch(/⏳ 没查到 PP电子「乙」4 元[\s\S]*当天该场馆共 1 笔/);
+  expect(orderProgress([visit], new Map([[visit, good]]))).toBe(''); // 都查到了，直接出最终报告
   expect(finalReport('t', 1, [], new Map(), ['中途停止：登录失败']).text).toMatch(/未完成[\s\S]*登录失败/);
   const broken: Visit = { ...visit, bets: [], problem: '维护' };
   expect(finalReport('t', 1, [broken], new Map([[broken, { missing: [], extra: [], total: 0 }]]), []).text).toContain('要不要换一个游戏');
@@ -233,6 +242,8 @@ sys.stdout.reconfigure(encoding='utf-8');m=runpy.run_path('scripts/venue-ai.py')
     py(`m['act'](d,'{"do":"wait","seconds":1}')`);
     expect(await asked).toEqual({ do: 'wait', seconds: 1 });
     expect(() => py(`m['act'](d,'{"do":"wait","seconds":1}')`)).toThrow();
+    await bridge.say('note', '[核单进展] 已查到 1/2 笔');
+    expect(py(`print(m['wait_next'](d,2,patience=0)[0])`)).toMatch(/等待[\s\S]*已查到 1\/2 笔/);
     await bridge.say('done', '[最终报告] 好');
     expect(py(`print(m['wait_next'](d,1))`)).toMatch(/最终报告.*True/s);
   } finally { bridge.close(); }
