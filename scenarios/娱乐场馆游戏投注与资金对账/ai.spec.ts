@@ -7,13 +7,13 @@ import { loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
-import { Bridge, finalReport, matchBets, orderProgress, playVenue, visitName, type Bet, type Check, type Visit } from './ai';
+import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, visitName, type Bet, type Check, type Visit } from './ai';
 import { Evidence, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
 import { pollVenues } from './verify';
-import { baseline, loginMember, openCard, openVenue, recoverAll } from './wallet';
+import { baseline, betHistory, loginMember, openCard, openVenue, recoverAll } from './wallet';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.describe.configure({ retries: 0 });
@@ -78,7 +78,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
     requireSafe([1, 2].includes(count) && limit >= 1 && limit <= 20, '每场 1 或 2 笔，单笔上限 1 至 20');
     preflight();
     // 生产后台的图片验证码不做自动识别，要有人在窗口里输入才查
-    const checkAdmin = !real || process.env.ADMIN_MANUAL_CAPTCHA === '1';
+    let checkAdmin = !real || process.env.ADMIN_MANUAL_CAPTCHA === '1';
     const member = env('TESTENV_ACCOUNTS_CASH_USER_USERNAME');
     release = await lockRun([member, process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME || member]);
     const root = path.join(ledgerRoot(process.env), 'ai-runs');
@@ -155,8 +155,27 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           break;
         }
       }
+      // OP、EB 体育在平台「注单」页有单号，再认一遍，没看到成功提示的也能找回来。其他类型在平台只有已结算的汇总，没有单号
+      for (const visit of visits.filter(v => /^(?:OP|EB)体育$/.test(registered(v) ?? '') && v.bets.length)) {
+        try {
+          const read = await betHistory(h5, registered(visit)!.startsWith('EB') ? 'EB' : 'OP');
+          let missing = visit.bets;
+          for (const end = Date.now() + 15_000; missing.length && Date.now() < end; await h5.waitForTimeout(1000)) {
+            missing = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))).missing;
+          }
+          for (const bet of visit.bets) if (!missing.includes(bet)) bet.placed = true;
+          evidence.log(visitName(visit), missing.length ? 'WARN' : 'PASS', '「注单」页看到 ' + (visit.bets.length - missing.length) + '/' + visit.bets.length + ' 笔的注单号');
+        } catch (e) {
+          evidence.log(visitName(visit), 'WARN', '「注单」页没打开：' + safeReason(e));
+        }
+      }
+      // 前台一笔都没确认投出去，就不登录后台空等
+      const sent = visits.some(toCheck);
+      if (!sent) for (const v of visits) checks.set(v, v.bets.length ? '前台没看到注单号，没有查后台' : '没有投注');
+      const byHand = !checkAdmin;
+      checkAdmin &&= sent;
       await bridge.say('note', '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
-        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : '。后台待人工核对'));
+        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byHand && sent ? '。后台待人工核对' : '。没有已确认投出去的注单，不查后台，直接出报告'));
     }
 
     if (checkAdmin) try {
@@ -167,6 +186,10 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       let told = '';
       await pollVenues(visits, async visit => {
         const venue = registered(visit);
+        if (mode !== 'check' && visit.bets.length && !toCheck(visit)) {
+          checks.set(visit, '前台没看到注单号，没有查后台');
+          return 'done';
+        }
         if (!venue) {
           checks.set(visit, visit.venue ? '这个场馆在后台的名称没登记，请人工核对' : '没抽到场馆，没有投注');
           return 'done';
@@ -183,7 +206,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
             told = progress;
             await bridge.say('note', progress + '\n没查到的继续每分钟查一次，最晚 ' + localTime(deadline) + ' 出最终报告');
           }
-          return mode !== 'check' && check.missing.length && Date.now() < deadline ? 'retry' : 'done';
+          return mode !== 'check' && check.missing.some(b => b.placed !== false) && Date.now() < deadline ? 'retry' : 'done';
         } catch (e) {
           checks.set(visit, safeReason(e));
           return 'done';

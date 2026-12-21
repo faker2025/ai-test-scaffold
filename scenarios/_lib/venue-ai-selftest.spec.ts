@@ -1,9 +1,9 @@
 // AI 随机试玩的离线自检：用假页面和假 AI，不访问环境。
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { betHistory, clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { privateText } from '../娱乐场馆游戏投注与资金对账/evidence';
-import { finalReport, matchBets, orderProgress, playVenue, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
+import { finalReport, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
 
@@ -211,6 +211,31 @@ test('体育、电竞没看到投注成功就停，点错位置不算投注', as
   for (const after of [list(60_000, '1.000'), list(0, '2.000')]) expect((await play('OP电竞', after)).visit.problem).toContain('没看到投注成功');
 });
 
+// 点一次确认，投注记录里就多一笔带单号的注单
+const fakeOrders = `(()=>{const box=document.body.appendChild(document.createElement('pre'));box.style.cssText='position:absolute;top:640px;left:0;font-size:1px';let n=0;
+  setInterval(()=>{while(n<window.hits){n++;box.textContent+='订单编号：20261221000'+n+'\\n投注时间：'+new Date(Date.now()+288e5).toISOString().slice(0,19).replace('T',' ')+'\\n投注金额：1元\\n'}},50)})()`;
+
+test('前台注单要有单号、投注时间和金额才算', () => {
+  const at = Date.parse('2026-12-21T14:13:19+08:00');
+  expect(frontOrders('投注详情 订单编号：\n2026122100001\n复制 投注时间：2026-12-21 14:13:19(GMT+8) 投注金额：1元')).toEqual([{ id: '2026122100001', at, amount: 1 }]);
+  expect(frontOrders('订单号码: 111111111 订单时间: 2026-12-21 14:13:19 UTC+8 投注金额: 2.000 订单号码: 222222222 订单时间: 2026-12-21 14:14:03 UTC+8 投注金额: 1,000.5').map(r => r.amount)).toEqual([2, 1000.5]);
+  expect(frontOrders('投注时间：2026-12-21 14:13:19 投注金额：1元')).toEqual([]);
+  expect(frontOrders('投注确认 期号20261221-0940 1 单, 1 元')).toEqual([]);
+});
+
+test('平台「注单」页：跳过引导后读 OP 体育的单号、本金和确认时间', async ({ page }) => {
+  const order = (stake: string, time: string, id: string) => `<p>本金: ${stake}</p><p>可返还：18.40</p><p>确认: ${time}</p><p>单号: ${id}</p>`;
+  process.env.TESTENV_H5_URL = 'http://h5.test/';
+  await page.context().setOffline(false);
+  await page.route('http://h5.test/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<button onclick="l.innerHTML=op">OP</button><button onclick="l.innerHTML=''">EB</button>
+    <button onclick="this.remove();l.innerHTML=''">跳过</button><div id=l>${order('10.00', '11-07 18:14:20', '180000000000000001')}</div>
+    <script>const op=${JSON.stringify(order('10.00', '12-21 12:47:46', '1889961415196000002') + order('1,000.00', '12-21 12:47:11', '1889961114213000001'))}</script>` }));
+  const read = await betHistory(page, 'OP');
+  expect(sportOrders(await read(), '2026')).toEqual([
+    { id: '1889961415196000002', at: Date.parse('2026-12-21T12:47:46+08:00'), amount: 10 },
+    { id: '1889961114213000001', at: Date.parse('2026-12-21T12:47:11+08:00'), amount: 1000 }]);
+});
+
 test('OP彩票投注后由脚本点一次「开始」，之后不能再点开始和再来一次', async ({ page }) => {
   const play = async (delay: number, actions: Action[]) => {
     await page.setContent(`<body style="margin:0"><div>OP彩票</div><div>全屏</div>
@@ -238,7 +263,7 @@ test('OP彩票投注后由脚本点一次「开始」，之后不能再点开始
 });
 
 test('OP彩票弹出确认面板时，脚本核对后点一次，和立即投注算同一笔', async ({ page }) => {
-  const play = async (total: string, issue: string, after: string, first: Action[] = []) => {
+  const play = async (total: string, issue: string, after: string, first: Action[] = [], hasOrders = true) => {
     await page.setContent(`<body style="margin:0"><div>OP彩票</div><div>全屏</div><div>210857期</div><div>210856期</div>
       <button style="position:absolute;top:100px;width:100px;height:40px">极速赛车</button>
       <button style="position:absolute;top:200px;width:100px;height:40px" onclick="d.hidden=false">立即投注</button>
@@ -246,6 +271,7 @@ test('OP彩票弹出确认面板时，脚本核对后点一次，和立即投注
       <button style="width:100px;height:40px" onclick="window.hits++;${after}">确认投注</button></div><p id=r></p><script>window.hits=0</script>`);
     const bet: Action = { do: 'bet', stake: 1, x: 50, y: 220 };
     const bridge = ai([{ do: 'pick', options: [{ name: '极速赛车', x: 50, y: 120 }] }, ...first, bet, bet, { do: 'finish' }]);
+    if (hasOrders) await page.evaluate(fakeOrders);
     const visit = await playVenue(page, 'OP彩票', { bridge, count: 2, limit: 20, skip: [], settle: 0, confirm: 500, shot: async l => l, log: () => {}, record: () => {} });
     return { visit, asked: bridge.asked, hits: await page.evaluate('window.hits') };
   };
@@ -255,11 +281,19 @@ test('OP彩票弹出确认面板时，脚本核对后点一次，和立即投注
   expect(ok.visit).toMatchObject({ bets: [{ stake: 1 }, { stake: 1 }] });
   expect(ok.visit.problem).toBeUndefined();
   expect(ok.hits).toBe(2);
+  expect(toCheck(ok.visit)).toBe(true);
+  // 点了确认但投注记录里没有本次注单：不许 finish，也不去后台查
+  const none = await play('1 单, 1', '0857', 'd.hidden=true', [], false);
+  expect(none.asked[3]).toContain('还有 2 笔没看到注单号');
+  expect(none.asked[4]).toContain('还有 2 笔没看到注单号，先到投注记录');
+  expect(toCheck(none.visit)).toBe(false);
+  expect(finalReport('t', 2, [none.visit], new Map([[none.visit, '前台没看到注单号，没有查后台']]), []).text).toMatch(/后台未核：前台没看到注单号[\s\S]*没看到注单号，可能没投出去：/);
   for (const [total, issue, after, hits, why] of [['1 单, 1', '0856', '', 0, '当前已到 210857 期，没点确认'], ['2 单, 2', '0857', '', 0, '不是 1 单 1 元'],
     ['1 单, 1', '0857', '', 1, '面板没关'], ['1 单, 1', '0857', "d.hidden=true;r.textContent='投注失败'", 1, '页面提示「投注失败」']] as const) {
     const bad = await play(total, issue, after);
     expect(bad.hits).toBe(hits);
     expect(bad.visit.bets).toHaveLength(1);
+    expect(toCheck(bad.visit)).toBe(false);
     expect(bad.visit.problem).toContain(why);
   }
 });
@@ -275,6 +309,7 @@ test('OP彩票确认面板盖住「开始」、按钮文字拆开或出来得晚
       <script>window.hits=0;window.starts=0;document.querySelector('.new-btn-start').onclick=()=>window.starts++;${wait ? '' : 'd.hidden=true'}</script>`);
     if (wait) await page.evaluate("document.querySelector('.new-btn-start').remove()");
     const bridge = ai([{ do: 'pick', options: [{ name: '极速赛车', x: 50, y: 120 }] }, { do: 'bet', stake: 1, x: 50, y: 220 }, ...more]);
+    await page.evaluate(fakeOrders);
     const visit = await playVenue(page, 'OP彩票', { bridge, count: 1, limit: 20, skip: [], settle: 0, confirm: 800, shot: async l => l, log: () => {}, record: () => {} });
     return { visit, asked: bridge.asked, hits: await page.evaluate('window.hits') };
   };

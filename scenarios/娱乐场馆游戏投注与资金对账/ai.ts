@@ -18,7 +18,9 @@ export type Action =
   | { do: 'venue' | 'pick'; options: ({ name: string } & Partial<Point>)[] }
   | ({ do: 'bet'; stake: number; toX?: number; toY?: number } & Point)
   | { do: 'finish'; note?: string } | { do: 'problem'; reason: string };
-export type Bet = { venue: string; game: string; stake: number; at: number; seen: boolean };
+// placed 为 false 表示前台没看到投注成功或注单号，不去后台查。真人、电子的页面不一定显示单号，不填
+export type Bet = { venue: string; game: string; stake: number; at: number; seen: boolean; placed?: boolean };
+export const toCheck = (v: Pick<Visit, 'bets'>) => v.bets.some(b => b.placed !== false);
 // kind 为按类型随机时的类型，抽中场馆前 venue 为空
 export type Visit = { kind?: string; venue: string; from: number; to: number; bets: Bet[]; picks: string[]; note?: string;
   problem?: string; picture?: string; silent?: boolean; returned?: boolean };
@@ -165,6 +167,23 @@ async function booked(page: Page, p: Point, before: string, kind: string, bet: B
   }
 }
 
+// 页面上的注单：单号、投注时间、金额齐全才算。单号只在内存里去重，不输出
+export function frontOrders(text: string): Row[] {
+  const ids = [...text.matchAll(/(?:(?:订单|注单|投注)(?:编号|号码?)|单号)\s*[:：]?\s*([A-Za-z0-9-]{6,})/g)];
+  return ids.flatMap((m, i) => {
+    const part = ids.length === 1 ? text : text.slice(m.index, ids[i + 1]?.index);
+    const time = /(?:投注|订单|下单)时间\s*[:：]?\s*(\d{4}-\d\d-\d\d)\s*(\d\d:\d\d:\d\d)/.exec(part);
+    const amount = /投注(?:金|总)?额\s*[:：]?\s*[¥￥]?\s*(\d[\d,.]*)/.exec(part);
+    return time && amount ? [{ id: m[1], at: Date.parse(time[1] + 'T' + time[2] + '+08:00'), amount: Number(amount[1].replace(/,/g, '')) }] : [];
+  });
+}
+
+// 平台「注单」页的 OP、EB 体育注单：本金、确认时间（没有年份）、单号
+export function sportOrders(text: string, year: string): Row[] {
+  return [...text.matchAll(/本金[:：]\s*([\d,.]+)(?:(?!本金)[\s\S])*?确认[:：]\s*(\d\d-\d\d)\s+(\d\d:\d\d:\d\d)\s*单号[:：]\s*(\d{6,})/g)]
+    .map(m => ({ id: m[4], at: Date.parse(year + '-' + m[2] + 'T' + m[3] + '+08:00'), amount: Number(m[1].replace(/,/g, '')) }));
+}
+
 // OP彩票点「立即投注」后，有的彩种先弹确认面板，有的弹开奖动画，点了「确认投注」或「开始」才算投出去。
 // 各只点一次，和「立即投注」算同一笔。点第二次会再投一笔
 const again = /^(?:开始|再来一次|连续开奖|重复选择)$/;
@@ -299,6 +318,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   let retried = 0, picksAtRetry = 0, reentered = false;
   const steps = o.maxSteps ?? 45;
   let opened = 0, least = 0, startLeft = 0;
+  const orders = new Map<string, Row>();
   for (let step = 1; step <= steps; step++) {
     // 说明类弹窗只有「知道了」可点，脚本直接关，游戏内的也算
     for (const frame of page.frames()) {
@@ -323,10 +343,24 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
     const title = await gameTitle(page);
     if (/^OP(?:体育|电竞)$/.test(visit.venue)) least = limitShown(items, kindOf()) ?? least;
     const left = o.count - visit.bets.length;
+    // 彩票没有明确的成功提示，要在投注记录里看到本次的注单号
+    if (kindOf() === '彩票' && visit.bets.some(b => b.placed === false)) {
+      const texts = await Promise.all(page.frames().map(f => within(f.evaluate(() => document.body?.innerText ?? ''), '')));
+      for (const row of texts.flatMap(frontOrders)) orders.set(row.id, row);
+      const { missing } = matchBets(visit, [...orders.values()]);
+      visit.bets.forEach((b, i) => {
+        if (b.placed || missing.includes(b)) return;
+        b.placed = true;
+        o.log('第 ' + (i + 1) + ' 笔已看到注单号');
+        feedback = [feedback, '脚本已读到第 ' + (i + 1) + ' 笔的注单号'].filter(Boolean).join('。');
+      });
+    }
+    const unseenOrders = kindOf() === '彩票' ? visit.bets.filter(b => !b.placed).length : 0;
     const action = await o.bridge.ask([
       '【' + visitName(visit) + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
       !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
         : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。最低额超过上限就换一个游戏重新 pick，都超过再用 problem 写明最低额。'
+        : unseenOrders ? '已投满，不要再投。还有 ' + unseenOrders + ' 笔没看到注单号：关掉弹窗，从「近期投注」或「投注记录」点开本次注单的详情，让单号、投注时间、金额显示出来，脚本会自己读（截图里单号会打码）。每笔都要点开。确实没有本次注单就用 problem 写明'
         : '已投满。看清结果后用 finish 结束，不要再投。',
       ...(left && ['体育', '电竞'].includes(kindOf() ?? '') ? ['提示：先进「早盘」再列比赛，不选滚球。点赔率后先用数字键填金额，金额框里像「10-200,000」的是限额，不是已填的金额。' +
         (least ? '当前注单最低 ' + least + ' 元。' : '')] : []),
@@ -432,6 +466,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           // 先记账再点，点击报错也算投过，避免重复投注
           o.record(bet);
           visit.bets.push(bet);
+          if (['体育', '电竞', '彩票'].includes(kindOf() ?? '')) bet.placed = false;
           const kind = kindOf();
           if (visit.bets.length === 1 && card && kind) o.learned?.(visit.venue, kind, card.img);
           o.log('第 ' + visit.bets.length + ' 笔，「' + bet.game + '」' + bet.stake + ' 元' + (bet.seen ? '' : '，金额由 AI 从画面读取'));
@@ -447,6 +482,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           if (sport && !await booked(page, p, label, sport, bet, o.confirm ?? 30_000)) {
             return end('第 ' + visit.bets.length + ' 笔点了投注，但没看到投注成功，不确定有没有投出去，已停止再投');
           }
+          if (sport) bet.placed = true;
           feedback = '已点一次投注并记账。没看到结果就 wait，不要重复点';
           if (visit.venue === 'OP彩票') {
             const { confirmed, started, problem } = await submitLottery(page, bet.stake, sure.test(same(label)), o.confirm ?? 8000);
@@ -461,6 +497,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
         }
         case 'finish':
           requireSafe(!left, '还差 ' + left + ' 笔。投不了就用 problem 写明原因');
+          requireSafe(!unseenOrders, '还有 ' + unseenOrders + ' 笔没看到注单号，先到投注记录点开本次注单的详情。确实没有就用 problem 写明');
           visit.note = scrub(String(action.note ?? '')).slice(0, 120);
           return end();
         case 'problem':
@@ -516,14 +553,15 @@ const rowsSeen = (check: Check) => '当天该场馆共 ' + check.total + ' 笔' 
 export function orderProgress(visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>) {
   const bet = visits.filter(v => v.bets.length);
   if (!bet.every(v => checks.has(v))) return '';
-  const waiting = (v: Visit) => { const c = checks.get(v)!; return typeof c === 'object' ? c.missing : []; };
+  const waiting = (v: Visit) => { const c = checks.get(v)!; return typeof c === 'object' ? c.missing.filter(b => b.placed !== false) : []; };
   if (!bet.some(v => waiting(v).length)) return '';
-  const total = bet.reduce((n, v) => n + v.bets.length, 0);
-  const found = bet.reduce((n, v) => n + (typeof checks.get(v) === 'object' ? v.bets.length - waiting(v).length : 0), 0);
+  const sent = (v: Visit) => v.bets.filter(b => b.placed !== false).length;
+  const total = bet.reduce((n, v) => n + sent(v), 0);
+  const found = bet.reduce((n, v) => n + (typeof checks.get(v) === 'object' ? sent(v) - waiting(v).length : 0), 0);
   return ['[核单进展] 已查到 ' + found + '/' + total + ' 笔', ...bet.flatMap(v => {
     const check = checks.get(v)!;
     if (typeof check === 'string') return ['- ⚠️ ' + visitName(v) + '：没法自动核对，' + check];
-    return [...v.bets.map(b => '- ' + (check.missing.includes(b) ? '⏳ 没查到 ' : '✅ 已查到 ') + visitName(v) + '「' + b.game + '」' + b.stake + ' 元，' + localTime(b.at)),
+    return [...v.bets.map(b => '- ' + (!check.missing.includes(b) ? '✅ 已查到 ' : b.placed === false ? '⚠️ 前台没看到注单号 ' : '⏳ 没查到 ') + visitName(v) + '「' + b.game + '」' + b.stake + ' 元，' + localTime(b.at)),
       ...(check.missing.length ? ['  后台' + rowsSeen(check)] : []),
       ...(check.extra.length ? ['- ⚠️ ' + visitName(v) + ' 后台多出 ' + check.extra.map(r => r.amount + ' 元').join('、') + '，待查'] : [])];
   })].join('\n');
@@ -547,7 +585,7 @@ export function finalReport(title: string, count: number, visits: readonly Visit
     const wait = late.length > 0 && !v.problem && v.returned !== false && v.bets.length === count &&
       !(typeof check === 'object' && check.extra.length);
     if (wait) unchecked++;
-    const manual = late.map(b => '\n  待核：' + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元').join('');
+    const manual = late.map(b => '\n  ' + (b.placed === false ? '没看到注单号，可能没投出去：' : '待核：') + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元').join('');
     return '- ' + (ok ? '✅ ' : wait ? '⏳ ' : '❌ ') + visitName(v) + '：' + (v.picks.length ? '抽中「' + v.picks.at(-1) + '」，' : '没抽到游戏，') +
       '投注 ' + v.bets.length + '/' + count + ' 笔共 ' + v.bets.reduce((sum, b) => sum + b.stake, 0) + ' 元，' + order +
       (v.returned === false ? '，余额未确认收回' : '') + (v.note ? '，' + v.note : '') +

@@ -508,6 +508,16 @@ export async function recoverOpen(page: Page, wait = 35_000): Promise<boolean> {
   return done;
 }
 
+// 打开平台「注单」页的 OP 或 EB 未结算列表，返回读取页面文字的办法。首次进入的引导里是示例注单，先跳过
+export async function betHistory(page: Page, tab: 'OP' | 'EB') {
+  await page.goto(base() + 'zh/bet_history_h5', { waitUntil: 'domcontentloaded' });
+  requireSite(page);
+  const skip = text(page, '跳过');
+  await skip.waitFor({ timeout: 8000 }).then(() => skip.click(), () => {});
+  await text(page, tab).first().click({ timeout: 15_000 });
+  return () => body(page);
+}
+
 // 收回所有场馆的余额。先重新打开「我的」，卡在游戏页时也能用，结束后停在「我的」。
 export async function recoverAll(page: Page, venue: Venue): Promise<boolean> {
   const home = () => page.goto(base() + 'zh/mine/mine_h5', { waitUntil: 'domcontentloaded' });
