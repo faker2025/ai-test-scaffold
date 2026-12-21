@@ -237,6 +237,33 @@ test('OP彩票投注后由脚本点一次「开始」，之后不能再点开始
   expect(late.asked[5]).toContain('会再投一笔');
 });
 
+test('OP彩票弹出确认面板时，脚本核对后点一次，和立即投注算同一笔', async ({ page }) => {
+  const play = async (total: string, issue: string, after: string, first: Action[] = []) => {
+    await page.setContent(`<body style="margin:0"><div>OP彩票</div><div>全屏</div><div>210857期</div><div>210856期</div>
+      <button style="position:absolute;top:100px;width:100px;height:40px">极速赛车</button>
+      <button style="position:absolute;top:200px;width:100px;height:40px" onclick="d.hidden=false">立即投注</button>
+      <div id=d hidden style="position:absolute;top:300px">投注确认<p>期号20261221-${issue}</p><p><b>${total}</b> 元</p>
+      <button style="width:100px;height:40px" onclick="window.hits++;${after}">确认投注</button></div><p id=r></p><script>window.hits=0</script>`);
+    const bet: Action = { do: 'bet', stake: 1, x: 50, y: 220 };
+    const bridge = ai([{ do: 'pick', options: [{ name: '极速赛车', x: 50, y: 120 }] }, ...first, bet, bet, { do: 'finish' }]);
+    const visit = await playVenue(page, 'OP彩票', { bridge, count: 2, limit: 20, skip: [], settle: 0, confirm: 500, shot: async l => l, log: () => {}, record: () => {} });
+    return { visit, asked: bridge.asked, hits: await page.evaluate('window.hits') };
+  };
+  const ok = await play('1 单, 1', '0857', 'd.hidden=true', [{ do: 'tap', x: 50, y: 220, opens: true }]);
+  expect(ok.asked[2]).toContain('会直接投注');
+  expect(ok.asked[3]).toContain('脚本已点「确认投注」');
+  expect(ok.visit).toMatchObject({ bets: [{ stake: 1 }, { stake: 1 }] });
+  expect(ok.visit.problem).toBeUndefined();
+  expect(ok.hits).toBe(2);
+  for (const [total, issue, after, hits, why] of [['1 单, 1', '0856', '', 0, '当前已到 210857 期，没点确认'], ['2 单, 2', '0857', '', 0, '不是 1 单 1 元'],
+    ['1 单, 1', '0857', '', 1, '面板没关'], ['1 单, 1', '0857', "d.hidden=true;r.textContent='投注失败'", 1, '页面提示「投注失败」']] as const) {
+    const bad = await play(total, issue, after);
+    expect(bad.hits).toBe(hits);
+    expect(bad.visit.bets).toHaveLength(1);
+    expect(bad.visit.problem).toContain(why);
+  }
+});
+
 test('OP电竞没填金额或低于最低额都不点投注', async ({ page }) => {
   await page.setContent(`<body style="margin:0"><div>OP电竞</div><div>全屏</div><button style="position:absolute;top:100px;width:100px;height:40px">2.87</button>
     <button style="position:absolute;top:150px;width:40px;height:40px" onclick="m.textContent='1'">1</button><button style="position:absolute;left:60px;top:150px;width:40px;height:40px" onclick="m.textContent='2'">2</button>
