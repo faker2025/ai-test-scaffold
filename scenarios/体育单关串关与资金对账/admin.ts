@@ -1,4 +1,4 @@
-// 仅查询已登录后台。沿用第三场的筛选、跨页校验和遮罩，原始表格与完整单号不出内存。
+// 仅查询已登录后台。沿用第三场的筛选、跨页校验和遮罩，原始表格不出内存，只写出本轮注单的单号。
 import type { Locator, Page } from '@playwright/test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readOrderTable, validatedOrders } from '../娱乐场馆游戏投注与资金对账/admin';
@@ -99,7 +99,7 @@ export function matchSports(provider: Provider, member: string, days: string[], 
       confirmed: status === '已确认' || status === '已结算' };
   });
   const ids = new Set<string>();
-  const matched: string[] = [];
+  const matched = new Map<Order, string>();
   for (const order of orders) {
     const candidates = rows.filter(row => row.valid && row.confirmed && row.amount === order.amount &&
       Math.abs(row.at - order.at) <= windowMs && (!order.ticket || row.id.endsWith(order.ticket)) &&
@@ -110,37 +110,70 @@ export function matchSports(provider: Provider, member: string, days: string[], 
     if (!candidates.length) continue;
     const row = candidates[0], label = labelOf(provider, order.kind);
     ids.add(row.id);
-    matched.push(label);
+    matched.set(order, row.id);
     const settled = row.settlement === '未结算' || row.settlement === '已结算' ? row.settlement : '结算状态待核';
     log?.(label + ' 后台投注时间 ' + localTime(row.at) + '，' + row.status + '，' + settled +
-      '，本金 ' + row.amount.toFixed(2) + '，已匹配 ' + order.legs.length + ' 场');
+      '，本金 ' + row.amount.toFixed(2) + '，已匹配 ' + order.legs.length + ' 场，注单号 ' + row.id);
   }
-  return matched;
+  // 时间和金额相符却没认领的，写出单号供人工对照，分清是没同步还是内容不一致
+  const near = new Map(orders.filter(o => !matched.has(o)).map(o => [o, rows.filter(row => !ids.has(row.id) &&
+    row.amount === o.amount && Math.abs(row.at - o.at) <= windowMs).map(row => row.id)]));
+  return { matched, near, total: rows.length };
+}
+
+type Found = ReturnType<typeof matchSports>;
+
+/** 逐张写明对上和没对上的，没对上的附后台情况 */
+function progressLines(orders: readonly Order[], found: Map<Provider, Found>) {
+  return orders.map(o => {
+    const { matched, near, total } = found.get(o.provider)!;
+    const what = labelOf(o.provider, o.kind) + ' ' + o.amount + ' 元，' + localTime(o.at), id = matched.get(o);
+    if (id) return '- ✅ 已查到 ' + what + '，注单号 ' + id;
+    const others = near.get(o) ?? [];
+    return '- ⏳ 没查到 ' + what + '。后台所查日期该场馆共 ' + total + ' 条' + (others.length ?
+      '，其中时间和金额相符、但比赛内容、赔率或状态对不上的注单号 ' + others.join('、') : '，没有时间和金额相符的');
+  });
 }
 
 type Clock = { now(): number; wait(ms: number): Promise<void> };
 type Query = (provider: Provider, days: string[]) => Promise<Table>;
 
 export async function pollSports(member: string, orders: readonly Order[], query: Query, log: (text: string) => void,
-    clock: Clock = { now: Date.now, wait: delay }) {
+    clock: Clock = { now: Date.now, wait: delay }, progress: (text: string) => void = text => console.log(text)) {
   checkPlan(orders);
   if (!member.trim()) throw Error('缺少授权会员');
   const deadlines = reviewTimes(Math.max(...orders.map(o => o.at)));
+  const until = deadlines.at(-1)!;
+  // 每分钟都查，同样的结果只记一次
+  const logged = new Set<string>();
+  const once = (text: string) => { if (!logged.has(text)) { logged.add(text); log(text); } };
+  let last = '', shown = 0;
   for (;;) {
     let total = 0;
+    const found = new Map<Provider, Found>();
     for (const provider of providers) {
       const group = orders.filter(o => o.provider === provider);
       if (!group.length) continue;
       const days = sportsDays(group, clock.now());
-      const matched = matchSports(provider, member, days, group, await query(provider, days), log);
+      const result = matchSports(provider, member, days, group, await query(provider, days), once);
+      found.set(provider, result);
+      const matched = [...result.matched.keys()].map(o => labelOf(o.provider, o.kind));
       total += matched.length;
-      log(provider + ' 体育 ' + days.join('、') + '，逐笔匹配 ' + matched.length + '/' + group.length +
+      once(provider + ' 体育 ' + days.join('、') + '，逐笔匹配 ' + matched.length + '/' + group.length +
         (matched.length ? '，' + matched.join('、') : ''));
     }
+    const now = clock.now(), lines = progressLines(orders, found), text = lines.join('\n');
+    // 有变化马上报，没变化每 5 分钟报一次，免得看起来像卡住
+    if (text !== last || now - shown >= 5 * 60_000) {
+      progress('[核单进展] ' + localTime(now) + ' 已对上 ' + total + '/' + orders.length + ' 张\n' + text + '\n' +
+        (total === orders.length ? '全部对上，不再查询' : now >= until ? '已到截止时间，不再查询' : '每分钟查一次，最晚 ' + localTime(until) + ' 结束，不补投'));
+      last = text;
+      shown = now;
+    }
     if (total === orders.length) return;
-    const now = clock.now();
     while (deadlines.length && deadlines[0] <= now) deadlines.shift();
     const next = deadlines.shift();
+    if (next === undefined) lines.filter(line => line.includes('没查到')).forEach(line => once(line.slice(2)));
     if (next === undefined) throw Error('体育注单未逐笔核齐，需复核串型、两场明细或同步状态，禁止补投');
     await clock.wait(next - now);
   }

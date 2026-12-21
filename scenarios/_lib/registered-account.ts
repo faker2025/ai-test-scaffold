@@ -7,7 +7,7 @@ export type Account = { username: string; password: string; totpSecret: string; 
 /** 写入 test-env.py 当前使用的账号文件，账号键默认就是用户名。返回失败原因，成功返回 undefined */
 export function saveAccount(a: Account, key = a.username): string | undefined {
   const done = spawnSync(pythonExecutable(), ['scripts/test-env.py', 'save-account', key], {
-    input: JSON.stringify({ username: a.username, password: a.password, totp_secret: a.totpSecret || undefined, pay_password: a.payPassword }),
+    input: JSON.stringify({ username: a.username, password: a.password, totp_secret: a.totpSecret || undefined, pay_password: a.payPassword || undefined }),
     encoding: 'utf8', env: { ...process.env, AI_TEST_ENV: process.env.TESTENV_NAME, PYTHONUTF8: '1' },
   });
   if (done.status === 0) return;
@@ -19,13 +19,13 @@ const canResume = ['S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'];
 /** roles 是该用户名的全部账号键，第一个资料最全，用来登录；支付密码、令牌密钥没存时为空 */
 export type Resume = Account & { roles: string[]; only: string[] };
 
-/** SCENARIO_ACCOUNT=<用户名>：用已保存的会员补绑。SCENARIO_ONLY=S9,S5 只补这些段，不写则补全部未绑定的 */
+/** SCENARIO_ACCOUNT=<用户名>：用已保存的会员补绑。SCENARIO_ONLY=S9,S5 只补这些段，不写则补全部未绑定的，LOGIN 只登录。不指定会员时 SCENARIO_ONLY=S1 只注册 */
 export function resumeFrom(e: NodeJS.ProcessEnv): Resume | undefined {
   const name = e.SCENARIO_ACCOUNT;
-  if (name === undefined && e.SCENARIO_ONLY === undefined) return;
-  if (!name) throw Error('补绑须用 SCENARIO_ACCOUNT 指定用户名，未注册新账号');
+  if (name === undefined && (e.SCENARIO_ONLY === undefined || e.SCENARIO_ONLY === 'S1')) return;
+  if (!name) throw Error('补绑和只登录须用 SCENARIO_ACCOUNT 指定用户名，未注册新账号');
   const only = e.SCENARIO_ONLY === undefined ? canResume : e.SCENARIO_ONLY.split(',').map(s => s.trim());
-  if (!only.every(id => canResume.includes(id)) || new Set(only).size !== only.length) {
+  if (e.SCENARIO_ONLY !== 'LOGIN' && !only.every(id => canResume.includes(id)) || new Set(only).size !== only.length) {
     throw Error('补绑的段只能从 ' + canResume.join('、') + ' 中选，不能重复');
   }
   const read = (role: string, field: string) => e[`TESTENV_ACCOUNTS_${role}_${field}`] ?? '';

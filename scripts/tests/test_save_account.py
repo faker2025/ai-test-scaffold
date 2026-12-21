@@ -153,6 +153,19 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(self.read()["m_9randomname"], plain)
         self.assertEqual(check()[0], 0)
 
+    def test_register_or_login_only_needs_no_admin(self):
+        self.tool("save-account", "m_9randomname", data={"username": "9randomName", "password": "x"})
+
+        def check(**env):
+            with patch.dict(os.environ, env):
+                return self.tool("check-accounts", "注册到完善个人资料")
+
+        self.assertEqual(check()[0], 1)
+        self.assertEqual(check(SCENARIO_ONLY="S1")[0], 0)
+        self.assertEqual(check(SCENARIO_ONLY="LOGIN")[0], 1)
+        self.assertEqual(check(SCENARIO_ONLY="LOGIN", SCENARIO_ACCOUNT="nobody")[0], 1)
+        self.assertEqual(check(SCENARIO_ONLY="LOGIN", SCENARIO_ACCOUNT="9randomName")[0], 0)
+
     def test_payee_change_drops_old_password(self):
         self.tool("save-account", "user", data={**OWEN, "username": "old_payee"}, env="test")
         self.tool("save-account", "user", data={"username": "new_payee"}, env="test")

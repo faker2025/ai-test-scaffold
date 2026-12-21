@@ -33,13 +33,16 @@ export async function checkAdmin(page?: Page) {
     orders.push(single, pair);
     const one = row(single, 'A001'), two = row(pair, 'B002', 6000);
     const match = (cells: string[][], expected = [pair]) =>
-      matchSports(provider, member, days, expected, { headers, cells });
+      [...matchSports(provider, member, days, expected, { headers, cells }).matched.keys()].map(o => labelOf(o.provider, o.kind));
     assert.deepEqual(match([two, one, two], [single, pair]), [labelOf(provider, 'single'), labelOf(provider, 'double')]);
     const evidence: string[] = [];
     matchSports(provider, member, days, [pair], { headers, cells: [two] }, s => evidence.push(s));
     assert.equal(evidence.length, 1);
-    assert.match(evidence[0], /23:59:56，已确认，未结算，本金 10\.00，已匹配 2 场/);
-    assert.doesNotMatch(evidence[0], /MOCK|B002|guest|cash_user/);
+    assert.match(evidence[0], /23:59:56，已确认，未结算，本金 10\.00，已匹配 2 场，注单号 MOCKB002$/);
+    assert.doesNotMatch(evidence[0], /guest|cash_user/);
+    // 时间和金额相符但赔率不同：不认领，写出单号供人工对照
+    const wrong = matchSports(provider, member, days, [pair], { headers, cells: [two.map(v => v.replace('2.01', '1.87'))] });
+    assert.deepEqual([wrong.matched.size, wrong.near.get(pair), wrong.total], [0, ['MOCKB002'], 1]);
     assert.equal(match([row({ ...pair, legs: [second, first] }, 'B002')]).length, 1);
     assert.equal(match([two.map(v => v.replace(' 共2注', ''))]).length, 1);
     assert.equal(match([two.map(v => v.replace('小 2/2.5', '小 2.00/2.50'))]).length, 1);
@@ -71,19 +74,19 @@ export async function checkAdmin(page?: Page) {
   }
   assert.deepEqual(sportsDays(orders, at), [days[0]]);
   assert.deepEqual(sportsDays(orders, at + 60000), days);
-  // 两场馆共用一个复查时钟。跨午夜重算查询日期，命中时停止，日志不能暴露会员或单号。
+  // 两场馆共用一个复查时钟。跨午夜重算查询日期，命中时停止，日志不能暴露会员。
   const poll = (visible: number, start = 0) => {
     let t = start;
-    const times: number[] = [];
+    const times: number[] = [], shown: string[] = [], logged: string[] = [];
     const result = pollSports(member, orders, async (provider, range) => {
       assert.deepEqual(range, t === 0 ? [days[0]] : days);
       times.push(t);
       const current = orders.filter(o => o.provider === provider);
       return { headers, cells: (t >= visible ? current : current.slice(0, 1)).map(o =>
         row(o, o.kind === 'single' ? 'A001' : 'B002')) };
-    }, msg => assert.doesNotMatch(msg, /cash_user|MOCK|A001|B002/),
-    { now: () => at + t * 60000, wait: async ms => { t += ms / 60000; } });
-    return { result, times };
+    }, msg => { assert.doesNotMatch(msg, /cash_user|guest/); logged.push(msg); },
+    { now: () => at + t * 60000, wait: async ms => { t += ms / 60000; } }, text => shown.push(text));
+    return { result, times, shown, logged };
   };
   for (const [visible, start, expected] of [
     [0, 0, [0, 0]], [2, 0, [0, 0, 1, 1, 2, 2]], [8, 7.5, [7.5, 7.5, 8, 8]],
@@ -91,9 +94,16 @@ export async function checkAdmin(page?: Page) {
     const p = poll(visible, start);
     await p.result;
     assert.deepEqual(p.times, expected);
+    assert.match(p.shown.at(-1)!, /已对上 4\/4 张[\s\S]*全部对上/);
   }
   const absent = poll(Infinity);
   await assert.rejects(absent.result, /禁止补投/);
+  // 没变化时每 5 分钟报一次，执行记录里同样的内容不重复
+  assert.equal(absent.shown.length, 7);
+  assert.match(absent.shown[0], /已对上 2\/4 张\n- ✅ 已查到 OP 单关 10 元，.+，注单号 MOCKA001\n- ⏳ 没查到 OP 2 串 1 10 元，.+共 1 条，没有时间和金额相符的\n[\s\S]*每分钟查一次，最晚 2026-01-01 00:29:50 结束/);
+  assert.match(absent.shown[6], /已到截止时间/);
+  assert.equal(new Set(absent.logged).size, absent.logged.length);
+  assert.equal(absent.logged.filter(s => s.startsWith('⏳ 没查到')).length, 2);
   assert.deepEqual(absent.times, Array.from({ length: 62 }, (_, i) => Math.floor(i / 2)));
   const late = poll(Infinity, 31);
   await assert.rejects(late.result, /禁止补投/);
@@ -157,7 +167,7 @@ async function checkTable(page: Page, orders: Order[]) {
       assert.equal(await frame.locator('#rc_select_1').inputValue(), member);
       assert.equal(await frame.locator('#minCreateTime').inputValue(), days[0] + ' 00:00:00');
       assert.equal(await frame.locator('#maxCreateTime').inputValue(), days[0] + ' 23:59:59');
-    }, msg => assert.doesNotMatch(msg, /cash_user|MOCK/));
+    }, msg => assert.doesNotMatch(msg, /cash_user/));
     assert.deepEqual(calls, ['OP', 'EB']);
     assert.deepEqual(evidence, ['admin-op-1', 'admin-eb-2']);
   } finally {

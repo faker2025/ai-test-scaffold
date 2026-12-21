@@ -5,8 +5,9 @@
 // 后台验证码默认用 loginAdmin 的 OCR；要自己输入时加 ADMIN_MANUAL_CAPTCHA=1 并带 --headed。
 //
 // 给已保存的会员补绑资料（不注册）：设置 SCENARIO_ACCOUNT=<用户名>，已绑定的自动跳过；只补某几段时再加 SCENARIO_ONLY=S9,S5
+// 只注册：SCENARIO_ONLY=S1；只登录已保存的会员：SCENARIO_ACCOUNT=<用户名> SCENARIO_ONLY=LOGIN。这两种都不用后台账号
 //
-// 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码不打印、不截图。提交绑定前把新账号存进本人的账号文件（仓库外或不入库）。
+// 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码不打印、不截图。注册成功后和提交绑定前把新账号存进本人的账号文件（仓库外或不入库）。
 // 后台只查询，不点「编辑」「删除」「冻结」。
 import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
@@ -320,7 +321,13 @@ type SegResult = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIP';
 // ---------- 场景 ----------
 // 后台同账号重复登录会互相挤掉，先登记占用再打开页面
 let release: (() => void) | undefined;
-test.beforeEach(async () => { release = await lockRun([env('TESTENV_ACCOUNTS_ADMIN_USERNAME'), ...(process.env.SCENARIO_ACCOUNT ? [process.env.SCENARIO_ACCOUNT] : [])]); });
+const registerOnly = process.env.SCENARIO_ONLY === 'S1';
+const loginOnly = process.env.SCENARIO_ONLY === 'LOGIN';
+test.beforeEach(async () => {
+  const member = process.env.SCENARIO_ACCOUNT ? [process.env.SCENARIO_ACCOUNT] : [];
+  // 只注册、只登录不进后台，不占用后台账号
+  release = await lockRun(registerOnly || loginOnly ? [...member, `only/${uniqueSuffix()}`] : [env('TESTENV_ACCOUNTS_ADMIN_USERNAME'), ...member]);
+});
 test.afterEach(() => release?.());
 
 test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo) => {
@@ -328,9 +335,9 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   const resume = resumeFrom(process.env);
   const p = makeParams(resume?.username);
   const password = resume?.password ?? env('TESTENV_ACCOUNTS_NEW_USER_PASSWORD');
-  const payPassword = resume?.payPassword || env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
+  const payPassword = resume?.payPassword || (registerOnly || loginOnly) ? resume?.payPassword ?? '' : env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
   // 预检：支付密码规则（6 位数字、不能 6 位全相同）。不符合时不注册账号，直接报配置问题（2026-12-11 实跑因此失败 3 次）
-  if (!/^\d{6}$/.test(payPassword) || new Set(payPassword).size === 1) {
+  if (!registerOnly && !loginOnly && (!/^\d{6}$/.test(payPassword) || new Set(payPassword).size === 1)) {
     throw new Error('配置问题：test-env.toml 的 accounts.new_user.pay_password 必须是 6 位数字且不能 6 位全相同（页面提示「支付密码不能由六个相同数字组成」）；改好后运行 python scripts/test-env.py mcp-refresh');
   }
   let totpSecret = resume?.totpSecret ?? ''; // 敏感：不打印
@@ -340,7 +347,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   const failures: string[] = [];
   const noFailShot = new Set<string>();
   const countFailed = new Set<string>();
-  console.log(`[账号] ${resume ? '补绑已有账号' : '本次注册的用户名'}：${p.username}`); // 失败时也能按名字找到账号
+  console.log(`[账号] ${loginOnly ? '登录已有账号' : resume ? '补绑已有账号' : '本次注册的用户名'}：${p.username}`); // 失败时也能按名字找到账号
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },
@@ -361,7 +368,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   /** 跑一段：依赖段没通过就 BLOCKED；失败记录后继续下一段 */
   const seg = async (id: string, title: string, deps: string[], fn: () => Promise<void>) => {
-    if (resume && !resume.only.includes(id)) {
+    if (registerOnly ? id !== 'S1' : resume && !resume.only.includes(id)) {
       results[id] = 'SKIP';
       return;
     }
@@ -396,7 +403,21 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
 
   await installToastRecorder(page);
   // 弹窗兜底第 1 层：已登记弹窗（开启微软令牌、新手指引…）在每次操作前自动关闭，登记表见 _lib/popups.ts
-  if (resume) {
+  if (resume && loginOnly) {
+    await seg('LOGIN', '登录已有账号', [], async () => {
+      const pay = page.getByPlaceholder('请输入支付密码'), token = page.getByText('请选择一种已绑定的安全方式完成验证');
+      let at = '用户名和密码'; // loginMember 出错时会清空输入框，记下走到了哪一步
+      try {
+        await loginMember(page, resume.roles[0]);
+      } catch (e) {
+        if (await pay.isVisible().catch(() => false)) at = resume.payPassword ? '支付密码' : '支付密码（账号文件里没有）';
+        else if (await token.isVisible().catch(() => false) || await page.getByRole('textbox', { name: '请输入验证码' }).last().isVisible().catch(() => false)) at = resume.totpSecret ? '微软安全令牌' : '微软安全令牌（账号文件里没有密钥）';
+        else if (!(await page.getByRole('textbox', { name: '请输入密码', exact: true }).isVisible().catch(() => false))) at = '打开登录页或「我的」页';
+        throw new Error(`${errorLine(e)}，停在「${at}」`);
+      }
+      await checkpointShot(page, testInfo, 'CP1-2 我的页');
+    });
+  } else if (resume) {
     await test.step('登录已有账号', () => loginMember(page, resume.roles[0])); // 内部已装弹窗兜底
     lastTotpWindow = Math.floor(Date.now() / 1000 / 30); // 登录可能刚用过本周期的动态码
     await test.step('读取绑定状态', async () => {
@@ -409,8 +430,13 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   } else await installPopupGuard(page);
 
   /** 存进账号文件；补绑的会员可能有多个账号键，全部更新 */
-  const save = () => (resume ? resume.roles.map((r) => r.toLowerCase()) : [p.username])
-    .map((key) => saveAccount({ username: p.username, password, totpSecret, payPassword }, key)).find(Boolean);
+  const save = (pay = payPassword) => (resume ? resume.roles.map((r) => r.toLowerCase()) : [p.username])
+    .map((key) => saveAccount({ username: p.username, password, totpSecret, payPassword: pay }, key)).find(Boolean);
+  const saveNew = (pay?: string) => {
+    const unsaved = save(pay);
+    console.log(unsaved ? `[WARN] 新账号未保存，登录资料会丢失：${unsaved}` : `[账号] 已存入账号文件，账号键 ${p.username}`);
+    if (unsaved) testInfo.annotations.push({ type: '新账号未保存', description: unsaved });
+  };
 
   const add = async (id: string, name: string) => {
     await clearToasts(page);
@@ -430,6 +456,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await page.getByRole('button', { name: '注册', exact: true }).nth(1).click();
     await toast('CP1-1', '注册成功');
     await expect(page.getByRole('textbox', { name: '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
+    saveNew(''); // 此时还没有支付密码
     await dismissPopups(page);
     await page.getByRole('button', { name: '我的', exact: true }).click();
     // CP1-2
@@ -456,7 +483,8 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await visibleLast(page, 'button', '下一步').click();
     await fillSecret(page.getByRole('textbox', { name: '请输入支付密码', exact: true }), payPassword);
     await fillSecret(page.getByRole('textbox', { name: '重复输入支付密码', exact: true }), payPassword);
-    if (resume) { // 新账号在 S4 一起保存；补绑可能只跑到这里，提交前先存
+    if (!resume) saveNew();
+    else { // 提交前先存
       const unsaved = save();
       if (unsaved) throw new Error(`支付密码未能存入账号文件，没有提交：${unsaved}`);
     }
@@ -494,10 +522,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await visibleLast(page, 'textbox', '请输入验证码').fill(await freshTotp(totpSecret));
     await clearToasts(page);
     // 提交前就保存：提交后卡住或报错时，密钥也不会丢
-    const unsaved = save();
-    if (unsaved && resume) throw new Error(`令牌密钥未能存入账号文件，没有提交绑定：${unsaved}`);
-    console.log(unsaved ? `[WARN] 新账号未保存，2FA 密钥会丢失：${unsaved}` : `[账号] 已存入账号文件，账号键 ${p.username}`);
-    if (unsaved) testInfo.annotations.push({ type: '新账号未保存', description: unsaved });
+    if (!resume) saveNew();
+    else {
+      const unsaved = save();
+      if (unsaved) throw new Error(`令牌密钥未能存入账号文件，没有提交绑定：${unsaved}`);
+    }
     await submitAndWait(page, '确认', page.getByRole('textbox', { name: '请输入验证码', exact: true }).last());
     await toast('CP4-1', '绑定成功');
     await gotoSecurityCenter(page);
@@ -618,6 +647,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   if (admin) await (admin as Page).context().close().catch(() => {});
 
   const summary = Object.entries(results)
+    .filter(([, v]) => !(registerOnly || loginOnly) || v !== 'SKIP')
     .map(([k, v]) => `${k} ${v === 'PASS' && countFailed.has(k) ? 'FAIL（绑定成功，页面数量自相矛盾）' : v}`)
     .join('；');
   testInfo.annotations.push({ type: '段结果', description: summary });

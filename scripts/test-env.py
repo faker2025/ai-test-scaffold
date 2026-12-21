@@ -530,7 +530,9 @@ def cmd_check_accounts(args: list[str]) -> int:
     payer = os.environ.get("SCENARIO_PAYER") if scenario == "存取款" else None
     payee = os.environ.get("SCENARIO_PAYEE") if scenario == "存取款" else None
     found, problems, commands = [], [], []
-    for role, title, fields in SCENARIO_ACCOUNTS[scenario]:
+    # 只注册、只登录不进后台
+    front_only = scenario == "注册到完善个人资料" and os.environ.get("SCENARIO_ONLY") in ("S1", "LOGIN")
+    for role, title, fields in () if front_only else SCENARIO_ACCOUNTS[scenario]:
         if role == PAYEE and "SCENARIO_WITHDRAW_ONLY" in os.environ:
             continue
         acc = accounts.get(role, {})
@@ -554,8 +556,11 @@ def cmd_check_accounts(args: list[str]) -> int:
             parts.append("支付密码 <支付密码> 令牌密钥 <令牌密钥>")
         commands.append((title, " ".join(parts)))
     target = os.environ.get("SCENARIO_ACCOUNT") if scenario == "注册到完善个人资料" else None
+    if os.environ.get("SCENARIO_ONLY") == "LOGIN" and front_only and not target:
+        print("[FAIL] 只登录须用 SCENARIO_ACCOUNT 指定已保存的会员")
+        return 1
     if target:
-        found.append(("补绑会员", target))
+        found.append(("会员" if front_only else "补绑会员", target))
         if not saved_member(env, target):
             problems.append(f"补绑会员：没有保存过 {target}")
             commands.append(("补绑会员", f"/qa 存账号 {label} 备用会员 {target} 密码 <登录密码> 支付密码 <支付密码> 令牌密钥 <令牌密钥>（还没设置支付密码或没绑令牌的，去掉对应那一项）"))
@@ -565,7 +570,7 @@ def cmd_check_accounts(args: list[str]) -> int:
         problems.append("收款会员：不能和付款会员是同一个")
         commands.append(("收款会员", f"/qa 存账号 {label} 收款会员 <用户名>"))
     if not problems:
-        print(f"[OK] {label} {scenario} 的账号已配齐：" + "，".join(f"{t} {u}" for t, u in found))
+        print(f"[OK] {label} {scenario} 的账号已配齐：" + ("，".join(f"{t} {u}" for t, u in found) or "注册新会员，不需要账号"))
     else:
         print(f"[FAIL] {label} 还没有配齐「{scenario}」的账号，未执行。\n\n缺少：")
         print("\n".join(f"- {p}" for p in problems))

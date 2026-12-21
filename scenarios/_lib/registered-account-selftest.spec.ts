@@ -16,11 +16,14 @@ test('新账号存进指定文件，失败原因不带密码和密钥', async ({
     expect(saveAccount(mock)).toBeUndefined();
     const saved = readFileSync(file, 'utf8');
     for (const text of ['[test.accounts.automock12345]', mock.totpSecret, mock.payPassword]) expect(saved).toContain(text);
+    expect(saveAccount({ ...mock, username: 'autoonlyreg1', totpSecret: '', payPassword: '' })).toBeUndefined(); // 只注册，还没有支付密码
+    const both = readFileSync(file, 'utf8');
+    expect(both.split('[test.accounts.autoonlyreg1]')[1]).not.toMatch(/pay_password|totp_secret/);
     process.env.TESTENV_NAME = 'prod';
     const why = saveAccount(mock);
     expect(why).toContain('production');
     for (const secret of [mock.password, mock.totpSecret, mock.payPassword]) expect(why).not.toContain(secret);
-    expect(readFileSync(file, 'utf8')).toBe(saved);
+    expect(readFileSync(file, 'utf8')).toBe(both);
   } finally {
     for (const k of ['AI_TEST_ENV_FILE', 'TESTENV_NAME']) if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k];
   }
@@ -33,7 +36,9 @@ test('补绑接受任意已保存的会员，不接受后台账号和没保存�
   expect(resumeFrom({})).toBeUndefined();
   expect(resumeFrom(e)).toEqual({ ...mock, username: '9randomName', roles: ['CASH_USER', 'M_9RANDOMNAME'], only: ['S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'] });
   expect(resumeFrom({ ...e, SCENARIO_ONLY: 'S9, S5' })?.only).toEqual(['S9', 'S5']);
-  for (const bad of [{ SCENARIO_ACCOUNT: undefined, SCENARIO_ONLY: 'S9' }, { SCENARIO_ACCOUNT: '' }, { SCENARIO_ACCOUNT: 'cash_user' }, { SCENARIO_ACCOUNT: 'mockadmin' },
+  expect(resumeFrom({ ...e, SCENARIO_ONLY: 'LOGIN' })?.only).toEqual(['LOGIN']);
+  expect(resumeFrom({ SCENARIO_ONLY: 'S1' })).toBeUndefined(); // 只注册
+  for (const bad of [{ SCENARIO_ACCOUNT: undefined, SCENARIO_ONLY: 'S9' }, { SCENARIO_ACCOUNT: undefined, SCENARIO_ONLY: 'LOGIN' }, { SCENARIO_ONLY: 'LOGIN,S9' }, { SCENARIO_ACCOUNT: '' }, { SCENARIO_ACCOUNT: 'cash_user' }, { SCENARIO_ACCOUNT: 'mockadmin' },
     { SCENARIO_ACCOUNT: 'onlypayee' }, { SCENARIO_ONLY: 'S1' }, { SCENARIO_ONLY: 'S10' }, { SCENARIO_ONLY: 'S9,S9' }, { SCENARIO_ONLY: '' }]) {
     expect(() => resumeFrom({ ...e, ...bad }), JSON.stringify(bad)).toThrow();
   }

@@ -27,7 +27,7 @@
 | password | 密钥名 `TESTENV_ACCOUNTS_NEW_USER_PASSWORD`（页面提示「请输入密码 8-16位数字+字母」） | — | test-env.toml `accounts.new_user` |
 | payPassword | 密钥名 `TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD`（6 位数字，**不能 6 位全相同**） | — | test-env.toml `accounts.new_user`；规则见实跑 2026-12-10：6 位相同数字提示「支付密码不能由六个相同数字组成」 |
 | realName | 纯字母化名，不含数字 | autotest | 规则：不允许数字，允许纯字母（产品答复 #4） |
-| totpSecret | S4 绑定页显示的 26 位密钥（**敏感，不打印、不截图、不复述**）。回归脚本在提交绑定前把它和用户名、密码、支付密码存进本人的账号文件，账号键为用户名 | — | S4 输出 |
+| totpSecret | S4 绑定页显示的 26 位密钥（**敏感，不打印、不截图、不复述**）。用户名和密码在注册成功后存进本人的账号文件，支付密码和它在提交前存入，账号键为用户名 | — | S4 输出 |
 | bankCardNo | `6222` 开头的测试卡号，**每次运行生成新号**（同一卡号不可重复绑定） | 622288881234567 | 规则：不做 Luhn 校验，不可重复绑定（产品答复 #7） |
 | bankBranch | 朝阳支行 | 朝阳支行 | 录制值 |
 | vcAddress | 随机生成、校验位正确的 TRC20 地址（脚本用 `fakeTronAddress()`） | T 开头，34 位 | 2026-12-19 UAT 实跑：填 `trn…` 提示「请输入正确的虚拟币地址」，与产品答复 #8 不一致 |
@@ -35,6 +35,20 @@
 | email | `{username}@example.com`（随用户名每次唯一；同一邮箱不能绑定多个账号） | auto1234ab@example.com | 规则：`example.com` 可通过；不能重复绑定（答复 #18） |
 | alipayAccount | 同 `{email}`（必须邮箱形式，手机号形式会被拒绝） | auto1234ab@example.com | 产品答复 #14 |
 | emailCode | 运行时从后台查询（段 B），4 位数字 | — | 见段 B |
+
+## 只注册、只登录
+
+两种都只测正常流程，不进后台，不占用后台账号。密码错误、用户名重复等异常情况不在范围内。
+
+```bash
+# 只注册：跑完 S1 就结束
+SCENARIO_ONLY=S1 AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+# 只登录：登录已保存的会员，「我的」页显示该用户名就结束，不改资料
+SCENARIO_ONLY=LOGIN SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+```
+
+- 注册成功后马上把用户名和登录密码存进本人的账号文件，之后可以补绑。存不进去时有 `[WARN]`，不影响注册结果。
+- 登录失败时写明停在用户名和密码、支付密码还是微软安全令牌，并附截图和页面提示。
 
 ## 给已有账号补绑资料
 
