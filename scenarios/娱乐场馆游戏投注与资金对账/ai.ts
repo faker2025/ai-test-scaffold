@@ -19,7 +19,7 @@ export type Action =
   | ({ do: 'bet'; stake: number; toX?: number; toY?: number } & Point)
   | { do: 'finish'; note?: string } | { do: 'problem'; reason: string };
 // placed 为 false 表示前台没看到投注成功或注单号，不去后台查。真人、电子的页面不一定显示单号，不填
-export type Bet = { venue: string; game: string; stake: number; at: number; seen: boolean; placed?: boolean };
+export type Bet = { venue: string; game: string; stake: number; at: number; seen: boolean; placed?: boolean; order?: string };
 export const toCheck = (v: Pick<Visit, 'bets'>) => v.bets.some(b => b.placed !== false);
 // kind 为按类型随机时的类型，抽中场馆前 venue 为空
 export type Visit = { kind?: string; venue: string; from: number; to: number; bets: Bet[]; picks: string[]; note?: string;
@@ -167,7 +167,7 @@ async function booked(page: Page, p: Point, before: string, kind: string, bet: B
   }
 }
 
-// 页面上的注单：单号、投注时间、金额齐全才算。单号只在内存里去重，不输出
+// 页面上的注单：单号、投注时间、金额齐全才算。
 export function frontOrders(text: string): Row[] {
   const ids = [...text.matchAll(/(?:(?:订单|注单|投注)(?:编号|号码?)|单号)\s*[:：]?\s*([A-Za-z0-9-]{6,})/g)];
   return ids.flatMap((m, i) => {
@@ -344,14 +344,15 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
     if (/^OP(?:体育|电竞)$/.test(visit.venue)) least = limitShown(items, kindOf()) ?? least;
     const left = o.count - visit.bets.length;
     // 彩票没有明确的成功提示，要在投注记录里看到本次的注单号
-    if (kindOf() === '彩票' && visit.bets.some(b => b.placed === false)) {
+    if (['彩票', '电竞'].includes(kindOf() ?? '') && visit.bets.some(b => !b.order)) {
       const texts = await Promise.all(page.frames().map(f => within(f.evaluate(() => document.body?.innerText ?? ''), '')));
       for (const row of texts.flatMap(frontOrders)) orders.set(row.id, row);
-      const { missing } = matchBets(visit, [...orders.values()]);
+      const { ids } = matchBets(visit, [...orders.values()]);
       visit.bets.forEach((b, i) => {
-        if (b.placed || missing.includes(b)) return;
+        if (b.order || !ids.has(b)) return;
         b.placed = true;
-        o.log('第 ' + (i + 1) + ' 笔已看到注单号');
+        b.order = ids.get(b);
+        o.log('第 ' + (i + 1) + ' 笔已看到注单号 ' + b.order);
         feedback = [feedback, '脚本已读到第 ' + (i + 1) + ' 笔的注单号'].filter(Boolean).join('。');
       });
     }
@@ -360,7 +361,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
       '【' + visitName(visit) + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
       !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
         : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。最低额超过上限就换一个游戏重新 pick，都超过再用 problem 写明最低额。'
-        : unseenOrders ? '已投满，不要再投。还有 ' + unseenOrders + ' 笔没看到注单号：关掉弹窗，从「近期投注」或「投注记录」点开本次注单的详情，让单号、投注时间、金额显示出来，脚本会自己读（截图里单号会打码）。每笔都要点开。确实没有本次注单就用 problem 写明'
+        : unseenOrders ? '已投满，不要再投。还有 ' + unseenOrders + ' 笔没看到注单号：关掉弹窗，从「近期投注」或「投注记录」点开本次注单的详情，让单号、投注时间、金额显示出来，脚本会自己读。每笔都要点开。确实没有本次注单就用 problem 写明'
         : '已投满。看清结果后用 finish 结束，不要再投。',
       ...(left && ['体育', '电竞'].includes(kindOf() ?? '') ? ['提示：先进「早盘」再列比赛，不选滚球。点赔率后先用数字键填金额，金额框里像「10-200,000」的是限额，不是已填的金额。' +
         (least ? '当前注单最低 ' + least + ' 元。' : '')] : []),
@@ -532,20 +533,27 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
 }
 
 type Row = { id: string; at: number; amount: number };
-export type Check = { missing: Bet[]; extra: Row[]; total: number; latest?: Row };
+export type Check = { missing: Bet[]; extra: Row[]; total: number; latest?: Row; ids?: Map<Bet, string> };
 
 // 后台按金额和投注时间逐笔认单。多出来的注单说明有没记到账的投注，或读错了金额。
-export function matchBets(visit: Pick<Visit, 'from' | 'to' | 'bets'>, rows: readonly Row[]): Check {
+export function matchBets(visit: Pick<Visit, 'from' | 'to' | 'bets'>, rows: readonly Row[]): Check & { ids: Map<Bet, string> } {
   const free = [...rows].sort((a, b) => a.at - b.at);
   const latest = free.at(-1);
+  const ids = new Map<Bet, string>();
   const missing = visit.bets.filter(bet => {
     const i = free.findIndex(r => r.amount === bet.stake && r.at - bet.at >= -30_000 && r.at - bet.at <= 120_000);
-    if (i >= 0) free.splice(i, 1);
+    if (i >= 0) ids.set(bet, free.splice(i, 1)[0].id);
     return i < 0;
   });
-  return { missing, extra: free.filter(r => r.at >= visit.from - 5_000 && r.at <= visit.to + 60_000), total: rows.length, latest };
+  return { missing, ids, extra: free.filter(r => r.at >= visit.from - 5_000 && r.at <= visit.to + 60_000), total: rows.length, latest };
 }
 
+// 前台和后台的单号不同时都写出来
+const orderNo = (b: Bet, check?: Check | string) => {
+  const back = typeof check === 'object' ? check.ids?.get(b) : undefined;
+  return b.order && back && b.order !== back ? '前台 ' + b.order + '，后台 ' + back : back ?? b.order;
+};
+const extraRows = (check: Check) => check.extra.map(r => r.amount + ' 元，注单号 ' + r.id + '，' + localTime(r.at)).join('、');
 const rowsSeen = (check: Check) => '当天该场馆共 ' + check.total + ' 笔' +
   (check.latest ? '，最新一笔 ' + localTime(check.latest.at) + '，' + check.latest.amount + ' 元' : '');
 
@@ -561,9 +569,9 @@ export function orderProgress(visits: readonly Visit[], checks: ReadonlyMap<Visi
   return ['[核单进展] 已查到 ' + found + '/' + total + ' 笔', ...bet.flatMap(v => {
     const check = checks.get(v)!;
     if (typeof check === 'string') return ['- ⚠️ ' + visitName(v) + '：没法自动核对，' + check];
-    return [...v.bets.map(b => '- ' + (!check.missing.includes(b) ? '✅ 已查到 ' : b.placed === false ? '⚠️ 前台没看到注单号 ' : '⏳ 没查到 ') + visitName(v) + '「' + b.game + '」' + b.stake + ' 元，' + localTime(b.at)),
+    return [...v.bets.map(b => '- ' + (!check.missing.includes(b) ? '✅ 已查到 ' : b.placed === false ? '⚠️ 前台没看到注单号 ' : '⏳ 没查到 ') + visitName(v) + '「' + b.game + '」' + b.stake + ' 元，' + localTime(b.at) + (orderNo(b, check) ? '，注单号 ' + orderNo(b, check) : '')),
       ...(check.missing.length ? ['  后台' + rowsSeen(check)] : []),
-      ...(check.extra.length ? ['- ⚠️ ' + visitName(v) + ' 后台多出 ' + check.extra.map(r => r.amount + ' 元').join('、') + '，待查'] : [])];
+      ...(check.extra.length ? ['- ⚠️ ' + visitName(v) + ' 后台多出 ' + extraRows(check) + '，待查'] : [])];
   })].join('\n');
 }
 
@@ -576,7 +584,7 @@ export function finalReport(title: string, count: number, visits: readonly Visit
     const order = typeof check === 'string' ? '后台未核：' + check
       : !check ? '后台未核' : [
         check.missing.length ? '后台没查到 ' + check.missing.length + ' 笔（' + rowsSeen(check) + '）' : v.bets.length ? '后台全部查到' : '后台无注单',
-        ...(check.extra.length ? ['后台多出 ' + check.extra.length + ' 笔（' + check.extra.map(r => r.amount + ' 元').join('、') + '），待查'] : []),
+        ...(check.extra.length ? ['后台多出 ' + check.extra.length + ' 笔（' + extraRows(check) + '），待查'] : []),
       ].join('，');
     const ok = !v.problem && v.returned !== false && v.bets.length === count && typeof check === 'object' && !check.missing.length && !check.extra.length;
     if (!ok) failed.push(v);
@@ -585,7 +593,7 @@ export function finalReport(title: string, count: number, visits: readonly Visit
     const wait = late.length > 0 && !v.problem && v.returned !== false && v.bets.length === count &&
       !(typeof check === 'object' && check.extra.length);
     if (wait) unchecked++;
-    const manual = late.map(b => '\n  ' + (b.placed === false ? '没看到注单号，可能没投出去：' : '待核：') + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元').join('');
+    const manual = v.bets.map(b => '\n  ' + (!late.includes(b) ? '已查到：' : b.placed === false ? '没看到注单号，可能没投出去：' : '待核：') + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元' + (orderNo(b, check) ? '，注单号 ' + orderNo(b, check) : '')).join('');
     return '- ' + (ok ? '✅ ' : wait ? '⏳ ' : '❌ ') + visitName(v) + '：' + (v.picks.length ? '抽中「' + v.picks.at(-1) + '」，' : '没抽到游戏，') +
       '投注 ' + v.bets.length + '/' + count + ' 笔共 ' + v.bets.reduce((sum, b) => sum + b.stake, 0) + ' 元，' + order +
       (v.returned === false ? '，余额未确认收回' : '') + (v.note ? '，' + v.note : '') +

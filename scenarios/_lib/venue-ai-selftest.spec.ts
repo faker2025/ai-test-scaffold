@@ -282,6 +282,7 @@ test('OP彩票弹出确认面板时，脚本核对后点一次，和立即投注
   expect(ok.visit.problem).toBeUndefined();
   expect(ok.hits).toBe(2);
   expect(toCheck(ok.visit)).toBe(true);
+  expect(ok.visit.bets.map(b => b.order)).toEqual(['202612210001', '202612210002']);
   // 点了确认但投注记录里没有本次注单：不许 finish，也不去后台查
   const none = await play('1 单, 1', '0857', 'd.hidden=true', [], false);
   expect(none.asked[3]).toContain('还有 2 笔没看到注单号');
@@ -342,12 +343,12 @@ test('OP电竞没填金额或低于最低额都不点投注', async ({ page }) =
   expect(visit.problem).toBeUndefined();
 });
 
-test('截图打码只盖单号、IP 和会员编号，不盖数字键盘和赔率', async ({ page }) => {
+test('截图打码盖住手机号、IP 和会员编号，不盖注单号、数字键盘和赔率', async ({ page }) => {
   await page.setContent(`<div id=pad>${[...'1234567890'].map(n => `<b>${n}</b>`).join('')}<b>00</b></div><div id=odds><i>9.50</i><i>1.17</i><i>9.80</i></div>
-    <p id=order>单号 123456789012<br>已结算</p><p id=ip>10.0.0.1</p><p id=player>PLAYER123</p>`);
+    <p id=phone>13800001111</p><p>单号 <i id=phone2>13800001111</i></p><p id=order>单号 123456789012<br>已结算</p><div>订单号码：<i id=order2>123456789013</i></div><p id=ip>10.0.0.1</p><p id=player>PLAYER123</p>`);
   const ids: string[] = [];
   for (const locator of privateText(page.mainFrame())) ids.push(...await locator.evaluateAll(all => all.map(e => e.id)));
-  expect(ids.sort()).toEqual(['ip', 'order', 'player']);
+  expect(ids.sort()).toEqual(['ip', 'phone', 'phone2', 'player']);
 });
 
 test('说明弹窗由脚本点「知道了」关掉，游戏内的也算', async ({ page }) => {
@@ -379,11 +380,11 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
   expect(bad.extra.map(r => r.amount)).toEqual([40]);
   const good = matchBets(visit, [row('1', 2000), row('2', 21_000)]);
   expect(finalReport('t', 2, [visit], new Map([[visit, good]]), []).ok).toBe(true);
-  expect(finalReport('t', 2, [visit], new Map([[visit, bad]]), []).text).toMatch(/没查到 1 笔（当天该场馆共 2 笔，最新一笔 2026-12-20 12:00:21，40 元），后台多出 1 笔（40 元）/);
+  expect(finalReport('t', 2, [visit], new Map([[visit, bad]]), []).text).toMatch(/没查到 1 笔（当天该场馆共 2 笔，最新一笔 2026-12-20 12:00:21，40 元），后台多出 1 笔（40 元，注单号 2，2026-12-20 12:00:21）[\s\S]*已查到：.+4 元，注单号 1\n/);
   expect(finalReport('t', 2, [visit], new Map(), []).ok).toBe(false);
   // 注单还没出来是待核，不算失败
   const late = finalReport('t', 2, [visit], new Map([[visit, matchBets(visit, [row('1', 2000)])]]), []);
-  expect(late.text).toMatch(/前台完成，后台待核对[\s\S]*⏳[\s\S]*没查到 1 笔（当天该场馆共 1 笔，最新一笔 .+，4 元）\n  待核：/);
+  expect(late.text).toMatch(/前台完成，后台待核对[\s\S]*⏳[\s\S]*没查到 1 笔（当天该场馆共 1 笔，最新一笔 .+，4 元）\n  已查到：.+注单号 1\n  待核：/);
   expect(late.text.match(/待核：/g)).toHaveLength(1);
   // 核单过程中逐笔报查到和没查到的
   const other: Visit = { ...visit, venue: 'OP体育', picks: ['丙'], bets: [{ ...bet(0, 10), venue: 'OP体育', game: '丙' }] };
@@ -392,6 +393,8 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
   const progress = orderProgress([visit, other], new Map([[visit, half], [other, matchBets(other, [row('3', 1000, 10)])]]));
   expect(progress).toContain('已查到 2/3 笔');
   expect(progress.match(/✅/g)).toHaveLength(2);
+  expect(progress).toMatch(/✅ 已查到 OP体育「丙」10 元，.+，注单号 3/);
+  expect(finalReport('t', 1, [{ ...other, bets: [{ ...other.bets[0], order: 'F9' }] }], new Map(), []).text).toContain('注单号 F9');
   expect(progress).toMatch(/⏳ 没查到 PP电子「乙」4 元[\s\S]*当天该场馆共 1 笔/);
   expect(orderProgress([visit], new Map([[visit, good]]))).toBe(''); // 都查到了，直接出最终报告
   expect(finalReport('t', 1, [], new Map(), ['中途停止：登录失败']).text).toMatch(/未完成[\s\S]*登录失败/);

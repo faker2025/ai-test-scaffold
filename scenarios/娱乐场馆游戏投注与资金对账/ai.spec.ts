@@ -159,12 +159,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       for (const visit of visits.filter(v => /^(?:OP|EB)体育$/.test(registered(v) ?? '') && v.bets.length)) {
         try {
           const read = await betHistory(h5, registered(visit)!.startsWith('EB') ? 'EB' : 'OP');
-          let missing = visit.bets;
-          for (const end = Date.now() + 15_000; missing.length && Date.now() < end; await h5.waitForTimeout(1000)) {
-            missing = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))).missing;
+          let ids = new Map<Bet, string>();
+          for (const end = Date.now() + 15_000; ids.size < visit.bets.length && Date.now() < end; await h5.waitForTimeout(1000)) {
+            ids = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))).ids;
           }
-          for (const bet of visit.bets) if (!missing.includes(bet)) bet.placed = true;
-          evidence.log(visitName(visit), missing.length ? 'WARN' : 'PASS', '「注单」页看到 ' + (visit.bets.length - missing.length) + '/' + visit.bets.length + ' 笔的注单号');
+          for (const bet of visit.bets) if (ids.has(bet)) Object.assign(bet, { placed: true, order: ids.get(bet) });
+          evidence.log(visitName(visit), ids.size < visit.bets.length ? 'WARN' : 'PASS', '「注单」页看到 ' + ids.size + '/' + visit.bets.length + ' 笔的注单号：' + [...ids.values()].join('、'));
         } catch (e) {
           evidence.log(visitName(visit), 'WARN', '「注单」页没打开：' + safeReason(e));
         }

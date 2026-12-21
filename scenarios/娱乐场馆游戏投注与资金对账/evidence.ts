@@ -41,11 +41,12 @@ export function frontSummary(venues: readonly Venue[], count: number, attempts: 
     (errors.length ? '。问题：' + errors.map(e => e.split(' | ').filter((_, i) => i === 1 || i === 3).join(' ')).join('；') : '');
 }
 
-// 要打码的会员编号、IP 和长单号。长数字和 IP 须在同一段文字里，
+// 要打码的会员编号、IP 和长数字（可能是手机号、卡号）。标着单号的注单号不打码，方便核对，11 位的仍按手机号盖住。长数字和 IP 须在同一段文字里，
 // 否则数字键盘、一排赔率连起来也会被当成单号盖住，AI 就看不到按键
 export const privateText = (frame: Frame) => [
   frame.getByText(/PLAYER\d+/i),
-  frame.locator("xpath=//body//*[text()[contains(translate(., '123456789', '000000000'), '00000000000')]]"),
+  frame.locator("xpath=//body//*[text()[contains(translate(., '123456789', '000000000'), '00000000000')]]" +
+    "[not(text()[contains(translate(., '123456789', '000000000'), '000000000000')] and ancestor-or-self::*[position() <= 3][string-length(normalize-space(.)) < 80][contains(., '单号') or contains(., '单编号')])]"),
   frame.getByText(/(?:\d{1,3}\.){3}\d{1,3}/).and(frame.locator("xpath=//body//*[text()[string-length(.) - string-length(translate(., '.', '')) >= 3]]")),
 ];
 
