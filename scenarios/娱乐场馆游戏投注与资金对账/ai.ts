@@ -176,32 +176,53 @@ function panelWrong(text: string, stake: number) {
   const issue = /期号\s*[:：]?\s*([\d-]*\d)/.exec(text)?.[1], now = /(\d{3,})\s*期(?!号)/.exec(text)?.[1];
   return issue && now && issue.slice(-3) !== now.slice(-3) ? '是 ' + issue + ' 期，当前已到 ' + now + ' 期' : '';
 }
+// 面板可能在任何一层画面里，两个字还可能拆开写，按「看得见、点得到」找，不靠页面结构
+const sure = /^确认投注$/;
+async function sureAt(page: Page): Promise<Point | undefined> {
+  const item = (await visibleItems(page)).find(i => sure.test(same(i.text)));
+  if (item) return { x: item.x, y: item.y };
+  const { width, height } = page.viewportSize()!;
+  for (let y = height - 10; y > height / 3; y -= 20) {
+    const p = { x: Math.round(width * 0.3), y };
+    if (sure.test(same(await within(labelAt(page, p), '')))) return p;
+  }
+}
+async function panelText(page: Page) {
+  const texts = await Promise.all(page.frames().map(f => within(f.evaluate(() => document.body?.innerText ?? ''), '')));
+  return texts.find(t => same(t).includes('确认投注')) ?? texts.join('\n');
+}
 async function submitLottery(page: Page, stake: number, confirmed: boolean, timeout: number): Promise<{ confirmed: boolean; started: boolean; problem?: string }> {
   const result = (started: boolean, problem?: string) => ({ confirmed, started, problem });
   let wrong = '', closed = false;
-  for (const end = Date.now() + timeout; ; await delay(300)) {
-    for (const frame of page.frames()) {
-      const sure = frame.getByText(/^\s*确认投注\s*$/).filter({ visible: true });
-      if (!closed && await within(sure.count(), 0)) {
-        if (!confirmed) {
-          wrong = panelWrong(await within(frame.locator('body').innerText(), ''), stake);
-          if (wrong) continue;
-          confirmed = true;
-          if (!await sure.last().click({ timeout: 5000 }).then(() => true, () => false)) return result(false, '没点到「确认投注」');
-        }
-        if (!await sure.last().waitFor({ state: 'hidden', timeout: Math.max(timeout, 1000) }).then(() => true, () => false)) {
-          return result(false, '点了「确认投注」但面板没关，不确定有没有投出去');
-        }
+  let last: Point | undefined;
+  for (const end = Date.now() + timeout; ; await delay(200)) {
+    const at = closed ? undefined : await sureAt(page);
+    // 面板滑出来时位置在变，连续两次相同再点
+    if (at && !confirmed && at.x === last?.x && at.y === last.y) {
+      wrong = panelWrong(await panelText(page), stake);
+      if (!wrong) {
+        confirmed = true;
+        await page.mouse.click(at.x, at.y);
       }
-      if (confirmed && !closed) {
-        closed = true;
-        const refused = (await visibleItems(page)).find(i => /失败|余额不足|已截止/.test(i.text));
-        if (refused) return result(false, '点了「确认投注」，页面提示「' + refused.text.slice(0, 30) + '」');
-      }
-      const start = frame.locator('.new-btn-start').or(frame.getByText(/^\s*开始\s*$/)).filter({ visible: true });
-      if (await within(start.count(), 0)) return result(await start.last().click({ timeout: 5000 }).then(() => true, () => false));
     }
-    if (Date.now() >= end) return result(false, wrong && '投注确认面板' + wrong + '，没点确认，没有投出去');
+    last = at;
+    if (confirmed && !closed) {
+      for (const until = Date.now() + Math.max(timeout, 1000); await sureAt(page); await delay(300)) {
+        if (Date.now() >= until) return result(false, '点了「确认投注」但面板没关，不确定有没有投出去');
+      }
+      closed = true;
+      const refused = (await visibleItems(page)).find(i => /失败|余额不足|已截止/.test(i.text));
+      if (refused) return result(false, '点了「确认投注」，页面提示「' + refused.text.slice(0, 30) + '」');
+    }
+    // 有确认面板时，被它盖住的「开始」点不到，也不该点
+    if (!at || closed) for (const frame of page.frames()) {
+      const start = frame.locator('.new-btn-start').or(frame.getByText(/^\s*开始\s*$/)).filter({ visible: true }).last();
+      if (!await within(start.count(), 0) || !await start.click({ trial: true, timeout: 500 }).then(() => true, () => false)) continue;
+      // 确认面板可能刚弹出，再看一眼
+      if (!closed && await sureAt(page)) break;
+      return result(await start.click({ timeout: 5000 }).then(() => true, () => false));
+    }
+    if (Date.now() >= end + (at && !wrong ? 5000 : 0)) return result(false, wrong && '投注确认面板' + wrong + '，没点确认，没有投出去');
   }
 }
 
@@ -326,9 +347,14 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
       switch (action.do) {
         case 'tap': {
           const p = point(action);
-          await checkTap(page, p, action.opens);
-          if (visit.venue === 'OP彩票' && visit.picks.length) {
-            const label = await within(labelAt(page, p), '');
+          const confirming = visit.venue === 'OP彩票' && startLeft > 0 && sure.test(same(await within(labelAt(page, p), '')));
+          if (confirming) {
+            const wrong = panelWrong(await panelText(page), visit.bets.at(-1)!.stake);
+            requireSafe(!wrong, '投注确认面板' + wrong + '，不能点确认，没有投出去。用 problem 写明');
+            startLeft = 0;
+          } else await checkTap(page, p, action.opens);
+          if (visit.venue === 'OP彩票' && visit.picks.length && !confirming) {
+            const label = same(await within(labelAt(page, p), ''));
             requireSafe(!/^(?:立即|确认)投注$/.test(label), '「' + label + '」会直接投注，要用 bet，确认面板和开奖动画由脚本处理');
             requireSafe(!visit.bets.length || !again.test(label) || label === '开始' && startLeft-- > 0, '「' + label + '」会再投一笔，不能点。关掉开奖窗，要再投就重新选号，用 bet 点「立即投注」');
           }
@@ -423,12 +449,13 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           }
           feedback = '已点一次投注并记账。没看到结果就 wait，不要重复点';
           if (visit.venue === 'OP彩票') {
-            const { confirmed, started, problem } = await submitLottery(page, bet.stake, label === '确认投注', o.confirm ?? 8000);
+            const { confirmed, started, problem } = await submitLottery(page, bet.stake, sure.test(same(label)), o.confirm ?? 8000);
             if (problem) return end('第 ' + visit.bets.length + ' 笔' + problem + '，已停止再投');
             startLeft = started || confirmed ? 0 : 1;
             const done = [confirmed && '「确认投注」', started && '「开始」'].filter(Boolean).join('和');
-            o.log(done ? '已点一次' + done : '没出现确认面板，也没等到开奖动画的「开始」');
-            feedback += done ? '。脚本已点' + done + '，不要再点，看清结果后关掉弹窗' : '。如果出现开奖动画，用 tap 点一次「开始」才算投出去，只能点一次';
+            o.log(done ? '已点一次' + done : '没找到「确认投注」和「开始」，画面上相近的文字：' +
+              ((await visibleItems(page)).filter(i => /确认|投注|开始/.test(i.text)).map(i => i.text + ' @' + i.x + ',' + i.y).join('、').slice(0, 300) || '无'));
+            feedback += done ? '。脚本已点' + done + '，不要再点，看清结果后关掉弹窗' : '。如果出现确认面板或开奖动画，用 tap 点一次「确认投注」或「开始」才算投出去，只能点一次';
           }
           break;
         }
