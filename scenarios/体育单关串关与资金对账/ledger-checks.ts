@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { appendFileSync, constants, copyFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SportsLedger } from './ledger';
+import { gapNote, SportsLedger } from './ledger';
 import type { Slip } from './model';
 
 // 仅写入本次离线测试的独立输出目录。测试数据不进入真实 UAT 流水目录。
@@ -174,6 +174,11 @@ export async function checkLedger(root: string) {
   tail.accept(60);
   tail.markVerified();
   assert.equal(SportsLedger.read(tailDir, run, member).changes[2].adjustment, -0.53);
+  const rows = SportsLedger.read(tailDir, run, member).changes;
+  assert.equal(gapNote(rows[2], rows[1]), '余额减少 0.53，切换场馆的小数尾款，属正常');
+  assert.match(gapNote(rows[2], { ...rows[1], order: rows[2].order }), /需人工复核/); // 同场馆内减少不算尾款
+  assert.match(gapNote({ ...rows[2], before: rows[1].after! - 1, adjustment: -1 }, rows[1]), /需人工复核/); // 满 1 元不算尾款
+  assert.deepEqual([gapNote(rows[0]), gapNote(rows[1], rows[0])], ['—', '未变']);
   assert.equal(SportsLedger.unsettled(tailDir, member), undefined);
   const bad = join(root, 'damaged');
   SportsLedger.create(bad, run, member);

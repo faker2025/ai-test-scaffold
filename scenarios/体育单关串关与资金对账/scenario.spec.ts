@@ -12,7 +12,7 @@ import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
 import { Journal, ledgerRoot, localDay, localTime, requireSafe, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { planFrom, preflight } from './plan';
 import { kinds, providers, labelOf, type Slip } from './model';
-import { minNext, SportsLedger } from './ledger';
+import { gapNote, minNext, SportsLedger } from './ledger';
 import { enterSports, inspectEbDuringUpgrade, openProvider, prepare, clearDraft, submitOnce, closeReceipt } from './front';
 import { verifySports, sportsDays } from './admin';
 
@@ -217,9 +217,8 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
     const report = [header, '', '| 时间 | 阶段 | 状态 | 记录 |', '|---|---|---|---|', ...records,
       '', '## 原轮次逐张账变', '',
       ...(changes.length ? ['| 时间 | 注单 | 本金 | 两张之间的余额变动 | 扣款前 | 扣款后 | 实扣 | 对阵和选项 |', '|---|---|---:|---|---:|---:|---:|---|',
-        ...changes.map(({ order: o, before, after, adjustment }, index) => '| ' + [localTime(o.at), labelOf(o.provider,o.kind),
-          o.amount, !index ? '—' : adjustment > 0 ? '余额增加 ' + adjustment.toFixed(2) + '，来源未核' :
-            adjustment < 0 ? '余额减少 ' + (-adjustment).toFixed(2) + '，需人工复核' : '未变',
+        ...changes.map((change, index) => ({ ...change, gap: gapNote(change, changes[index - 1]) })).map(({ order: o, before, after, gap }) => '| ' + [localTime(o.at), labelOf(o.provider,o.kind),
+          o.amount, gap,
           before, after ?? '待核', after === undefined ? '待核' : (before - after).toFixed(2),
           o.legs.map(l => l.home + ' VS ' + l.away + ' ' + l.pick + ' @' + l.odds).join('、').replace(/[|<>]/g, ' ')].join(' | ') + ' |')]
         : ['本次未产生或加载注单。']),

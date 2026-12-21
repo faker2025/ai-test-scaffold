@@ -20,6 +20,16 @@ export function minNext(after: number, switched: boolean) {
   return Math.max(0, units(after) - (switched ? precision - 1 : 0)) / precision;
 }
 
+/** 逐张账变表里「两张之间的余额变动」一格 */
+export function gapNote(change: Pick<Item, 'order' | 'before' | 'adjustment'>, last?: Pick<Item, 'order' | 'after'>) {
+  const { adjustment, before, order } = change;
+  if (!last) return '—';
+  if (!adjustment) return '未变';
+  if (adjustment > 0) return '余额增加 ' + adjustment.toFixed(2) + '，来源未核';
+  const tail = units(before) >= units(minNext(last.after!, last.order.provider !== order.provider));
+  return '余额减少 ' + (-adjustment).toFixed(2) + (tail ? '，切换场馆的小数尾款，属正常' : '，需人工复核');
+}
+
 function ledgerPath(root: string, run: string) {
   const date = run.slice(0, 4) + '-' + run.slice(4, 6) + '-' + run.slice(6, 8);
   if (!/^\d{8}-(?!00)\d\d$/.test(run) || !Number.isFinite(Date.parse(date)) ||
