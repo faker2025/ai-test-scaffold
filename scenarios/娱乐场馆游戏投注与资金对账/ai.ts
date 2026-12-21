@@ -145,12 +145,33 @@ function limitShown(items: readonly { text: string }[], kind?: string) {
     if (range) return Number(range[1].replace(/,/g, ''));
   }
 }
-async function booked(page: Page, p: Point, before: string, kind: string, timeout: number) {
+// 电竞投注后会跳到「未结算」列表，列表里有本次时间和金额的注单就是投成了
+async function listed(page: Page, bet: Bet) {
+  const texts = await Promise.all(page.frames().map(f => within(f.evaluate(() => document.body?.innerText ?? ''), '')));
+  return texts.some(text => [...text.matchAll(/订单时间[:：]\s*(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d:\d\d)[^:：]{0,40}投注金额[:：]\s*([\d,.]+)/g)].some(m => {
+    const at = Date.parse(m[1] + 'T' + m[2] + '+08:00');
+    return Number(m[3].replace(/,/g, '')) === bet.stake && at >= bet.at - 5000 && at <= Date.now() + 5000;
+  }));
+}
+async function booked(page: Page, p: Point, before: string, kind: string, bet: Bet, timeout: number) {
   for (const end = Date.now() + timeout; ; await delay(500)) {
     if (await hasReceipt(page)) return true;
+    if (kind === '电竞' && await listed(page, bet)) return true;
     if (kind === '电竞' && submitLabel.test(before)) {
       const refused = (await visibleItems(page)).some(i => /失败|不足|变价|赔率.*(?:变|更新)|确认中|处理中/.test(i.text));
       if (!refused && !submitLabel.test(await within(labelAt(page, p), '投注'))) return true;
+    }
+    if (Date.now() >= end) return false;
+  }
+}
+
+// OP彩票点「立即投注」后弹出开奖动画，点了「开始」才算投出去。只点一次，点第二次会再投一笔
+const again = /^(?:开始|再来一次|连续开奖|重复选择)$/;
+async function startDraw(page: Page, timeout: number) {
+  for (const end = Date.now() + timeout; ; await delay(300)) {
+    for (const frame of page.frames()) {
+      const start = frame.locator('.new-btn-start').or(frame.getByText(/^\s*开始\s*$/)).filter({ visible: true });
+      if (await within(start.count(), 0)) return start.last().click({ timeout: 5000 }).then(() => true, () => false);
     }
     if (Date.now() >= end) return false;
   }
@@ -228,7 +249,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   let unseen: number | undefined;
   let retried = 0, picksAtRetry = 0, reentered = false;
   const steps = o.maxSteps ?? 45;
-  let opened = 0, least = 0;
+  let opened = 0, least = 0, startLeft = 0;
   for (let step = 1; step <= steps; step++) {
     // 说明类弹窗只有「知道了」可点，脚本直接关，游戏内的也算
     for (const frame of page.frames()) {
@@ -278,6 +299,10 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
         case 'tap': {
           const p = point(action);
           await checkTap(page, p, action.opens);
+          if (visit.venue === 'OP彩票' && visit.bets.length) {
+            const label = await within(labelAt(page, p), '');
+            requireSafe(!again.test(label) || label === '开始' && startLeft-- > 0, '「' + label + '」会再投一笔，不能点。关掉开奖窗，要再投就重新选号，用 bet 点「立即投注」');
+          }
           if (!title && visit.venue && !visit.picks.length) card = await cardAt(page, p, visit.venue, kindOf()) ?? card;
           await page.mouse.click(p.x, p.y);
           break;
@@ -332,6 +357,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           const to = action.toX === undefined ? undefined : point({ x: action.toX, y: action.toY });
           const label = await within(labelAt(page, p), '');
           requireSafe(!offLimits.test(label), '这个按钮不在本次范围');
+          requireSafe(visit.venue !== 'OP彩票' || !again.test(label), '「' + label + '」不是投注按钮。关掉开奖窗，重新选号后对着「立即投注」用 bet');
           const sport = ['体育', '电竞'].find(k => k === kindOf());
           if (sport) {
             requireSafe(!label || submitLabel.test(label), '这个位置是「' + label.slice(0, 20) + '」，不是投注按钮，还没投注。选好赔率、填好金额后再点投注按钮');
@@ -363,10 +389,16 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
             await page.mouse.click(p.x, p.y);
           }
           // 没有成功提示就停，再投可能重复下单
-          if (sport && !await booked(page, p, label, sport, o.confirm ?? 30_000)) {
+          if (sport && !await booked(page, p, label, sport, bet, o.confirm ?? 30_000)) {
             return end('第 ' + visit.bets.length + ' 笔点了投注，但没看到投注成功，不确定有没有投出去，已停止再投');
           }
           feedback = '已点一次投注并记账。没看到结果就 wait，不要重复点';
+          if (visit.venue === 'OP彩票') {
+            const started = await startDraw(page, o.confirm ?? 8000);
+            startLeft = started ? 0 : 1;
+            o.log(started ? '已点一次「开始」开奖' : '没等到开奖动画的「开始」');
+            feedback += started ? '。脚本已点「开始」开奖，不要再点，看清结果后关掉开奖窗' : '。如果出现开奖动画，用 tap 点一次「开始」才算投出去，只能点一次';
+          }
           break;
         }
         case 'finish':

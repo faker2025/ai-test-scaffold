@@ -205,6 +205,36 @@ test('体育、电竞没看到投注成功就停，点错位置不算投注', as
   expect(ok.visit.problem).toBe('执行的 AI 长时间没有回应'); // 成功后继续，结果窗没关时不许投第二笔
   expect(ok.bridge.asked[4]).toContain('先关掉再投');
   expect((await play('OP电竞', 'go.remove()')).bridge.asked[3]).toContain('已点一次投注');
+  // 投注后跳到未结算列表，原位置是「投注金额」：认本次的注单，不认旧单和别的金额
+  const list = (ago: number, stake: string) => `const t=new Date(Date.now()+288e5-${ago}).toISOString().slice(0,19).replace('T',' ');go.outerHTML='<div style="position:absolute;top:200px;width:300px;height:40px">订单时间: '+t+' UTC+8 投注金额: ${stake}</div>'`;
+  expect((await play('OP电竞', list(0, '1.000'))).bridge.asked[3]).toContain('已点一次投注');
+  for (const after of [list(60_000, '1.000'), list(0, '2.000')]) expect((await play('OP电竞', after)).visit.problem).toContain('没看到投注成功');
+});
+
+test('OP彩票投注后由脚本点一次「开始」，之后不能再点开始和再来一次', async ({ page }) => {
+  const play = async (delay: number, actions: Action[]) => {
+    await page.setContent(`<body style="margin:0"><div>OP彩票</div><div>全屏</div>
+      <button style="position:absolute;top:100px;width:100px;height:40px">竞速PK10</button>
+      <button style="position:absolute;top:200px;width:100px;height:40px" onclick="setTimeout(()=>d.hidden=false,${delay})">立即投注</button>
+      <div id=d hidden><button style="position:absolute;top:300px;width:100px;height:40px" onclick="window.hits++">开始</button>
+      <button style="position:absolute;top:400px;width:100px;height:40px" onclick="window.hits++">再来一次</button></div><script>window.hits=0</script>`);
+    const bridge = ai([{ do: 'pick', options: [{ name: '竞速PK10', x: 50, y: 120 }] }, { do: 'bet', stake: 1, x: 50, y: 220 }, ...actions]);
+    const visit = await playVenue(page, 'OP彩票', { bridge, count: 2, limit: 20, skip: [], settle: 0, confirm: 500, shot: async l => l, log: () => {}, record: () => {} });
+    expect(visit.bets).toHaveLength(1);
+    return { asked: bridge.asked, hits: await page.evaluate('window.hits') };
+  };
+  const start: Action = { do: 'tap', x: 50, y: 320 }, more: Action = { do: 'tap', x: 50, y: 420 };
+  const auto = await play(0, [start, more, { do: 'bet', stake: 1, x: 50, y: 420 }]);
+  expect(auto.hits).toBe(1);
+  expect(auto.asked[2]).toContain('脚本已点「开始」');
+  expect(auto.asked[3]).toContain('会再投一笔');
+  expect(auto.asked[4]).toContain('会再投一笔');
+  expect(auto.asked[5]).toContain('不是投注按钮');
+  // 动画出来得晚，脚本没点到，AI 可以补点一次
+  const late = await play(1500, [{ do: 'wait', seconds: 2 }, start, start]);
+  expect(late.hits).toBe(1);
+  expect(late.asked[2]).toContain('只能点一次');
+  expect(late.asked[5]).toContain('会再投一笔');
 });
 
 test('OP电竞没填金额或低于最低额都不点投注', async ({ page }) => {
