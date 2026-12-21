@@ -2,6 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
+import { privateText } from '../娱乐场馆游戏投注与资金对账/evidence';
 import { finalReport, matchBets, orderProgress, playVenue, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
@@ -10,7 +11,7 @@ const game = `<body style="margin:0"><button id=a style="position:absolute;left:
 <button id=b style="position:absolute;left:150px;top:20px;width:100px;height:40px">乙游戏</button>
 <div style="position:absolute;left:10px;top:100px">单注 4.00</div>
 <button id=go style="position:absolute;left:10px;top:200px;width:120px;height:40px">确认投注 4.00</button>
-<script>window.hits=[];for(const b of document.querySelectorAll('button'))b.onclick=()=>hits.push(b.id)</script>`;
+<script>window.hits=[];for(const b of document.querySelectorAll('button'))b.onclick=()=>{hits.push(b.id);if(b.id=='go')document.body.insertAdjacentHTML('beforeend','<p style="position:absolute;left:10px;top:300px">投注成功</p>')}</script>`;
 // 顶栏标题含全部名称，供不测标题的用例通过核对
 const page0 = `<body style="margin:0"><div style="position:absolute;left:150px;top:0">PP电子甲游戏乙游戏新体育</div>
 <div style="position:absolute;left:150px;top:30px">全屏</div><button style="position:absolute;left:0;top:0;width:80px;height:40px">充值</button>
@@ -131,7 +132,7 @@ test('没登记的场馆：清单写出图片卡片和维护归属，标题核�
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="80"/>' }) : r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<body style="margin:0">
     <div style="position:absolute;left:0;top:0"><img src="/images/menu/sports/im_1.png" width=150 height=80><b style="position:absolute;left:50px;top:55px">维护</b></div>
     <img src="/images/menu/sports/ai_1.png" width=150 height=80 style="position:absolute;left:200px;top:0" onclick="go()">
-    <script>function go(){document.body.innerHTML='<div>'+(window.title0||'AI体育')+'</div><div>全屏</div><button style="position:absolute;left:0;top:100px;width:150px;height:40px" onclick="hits=(window.hits||0)+1">甲 vs 上海体育 5</button>'}</script>` }));
+    <script>function go(){document.body.innerHTML='<div>'+(window.title0||'AI体育')+'</div><div>全屏</div><button style="position:absolute;left:0;top:100px;width:150px;height:40px" onclick="hits=(window.hits||0)+1;if(hits==2)document.body.append(\\'投注成功\\')">投注 甲 vs 上海体育 5</button>'}</script>` }));
   await page.goto('http://h5.test/');
   await page.waitForFunction('[...document.images].every(i => i.complete)');
   const texts = (await visibleItems(page)).map(i => i.text);
@@ -180,6 +181,54 @@ test('按类型找场馆入口：电子认下拉菜单，真人认卡片，体�
   expect(await page.evaluate('hits')).toEqual(['菜单', '真人', 'IM']);
   await open();
   await expect(clickCard(page, '电子', '大运电子')).rejects.toThrow('没有唯一找到场馆入口');
+});
+
+test('体育、电竞没看到投注成功就停，点错位置不算投注', async ({ page }) => {
+  const play = async (venue: string, after: string) => {
+    await page.setContent(`<body style="margin:0"><div>${venue}</div><div>全屏</div>
+      <button style="position:absolute;left:0;top:100px;width:100px;height:40px">1.95</button>
+      <button id=go style="position:absolute;left:0;top:200px;width:100px;height:40px">投注 1</button><p id=r style="position:absolute;top:300px"></p>
+      <script>window.hits=0;go.onclick=()=>{window.hits++;${after}}</script>`);
+    const bet: Action = { do: 'bet', stake: 1, x: 50, y: 220 };
+    const bridge = ai([{ do: 'pick', options: [{ name: '甲 vs 乙', x: 50, y: 120 }] }, { ...bet, y: 120 }, bet, bet, { do: 'finish' }]);
+    const visit = await playVenue(page, venue, { bridge, count: 2, limit: 20, skip: [], settle: 0, confirm: 0, shot: async l => l, log: () => {}, record: () => {} });
+    expect(bridge.asked[2]).toContain('不是投注按钮');
+    return { visit, bridge, hits: await page.evaluate('window.hits') };
+  };
+  for (const [venue, after] of [['OP体育', ''], ['OP体育', 'go.remove()'], ['OP电竞', ''], ['OP电竞', "go.remove();r.textContent='投注失败'"]]) {
+    const { visit, hits } = await play(venue, after);
+    expect(hits).toBe(1);
+    expect(visit.bets).toHaveLength(1);
+    expect(visit.problem).toContain('没看到投注成功');
+  }
+  const ok = await play('OP体育', "r.textContent='投注成功'");
+  expect(ok.visit.problem).toBe('执行的 AI 长时间没有回应'); // 成功后继续，结果窗没关时不许投第二笔
+  expect(ok.bridge.asked[4]).toContain('先关掉再投');
+  expect((await play('OP电竞', 'go.remove()')).bridge.asked[3]).toContain('已点一次投注');
+});
+
+test('OP电竞没填金额或低于最低额都不点投注', async ({ page }) => {
+  await page.setContent(`<body style="margin:0"><div>OP电竞</div><div>全屏</div><button style="position:absolute;top:100px;width:100px;height:40px">2.87</button>
+    <button style="position:absolute;top:150px;width:40px;height:40px" onclick="m.textContent='1'">1</button><button style="position:absolute;left:60px;top:150px;width:40px;height:40px" onclick="m.textContent='2'">2</button>
+    <span id=m style="position:absolute;left:200px;top:150px">2-587</span>
+    <button style="position:absolute;top:200px;width:100px;height:40px" onclick="window.hits=(window.hits||0)+1;this.remove()">确认投注</button>`);
+  const bet: Action = { do: 'bet', stake: 1, x: 50, y: 220 };
+  const bridge = ai([{ do: 'pick', options: [{ name: '甲 vs 乙', x: 50, y: 120 }] }, bet, { do: 'tap', x: 20, y: 170 }, bet,
+    { do: 'tap', x: 80, y: 170 }, { ...bet, stake: 2 }, { do: 'finish' }]);
+  const visit = await playVenue(page, 'OP电竞', { bridge, count: 1, limit: 20, skip: [], settle: 0, confirm: 0, shot: async l => l, log: () => {}, record: () => {} });
+  expect(bridge.asked[2]).toContain('金额没填');
+  expect(bridge.asked[4]).toContain('最低 2 元，还没投注');
+  expect(await page.evaluate('window.hits')).toBe(1);
+  expect(visit).toMatchObject({ bets: [{ stake: 2 }] });
+  expect(visit.problem).toBeUndefined();
+});
+
+test('截图打码只盖单号、IP 和会员编号，不盖数字键盘和赔率', async ({ page }) => {
+  await page.setContent(`<div id=pad>${[...'1234567890'].map(n => `<b>${n}</b>`).join('')}<b>00</b></div><div id=odds><i>9.50</i><i>1.17</i><i>9.80</i></div>
+    <p id=order>单号 123456789012<br>已结算</p><p id=ip>10.0.0.1</p><p id=player>PLAYER123</p>`);
+  const ids: string[] = [];
+  for (const locator of privateText(page.mainFrame())) ids.push(...await locator.evaluateAll(all => all.map(e => e.id)));
+  expect(ids.sort()).toEqual(['ip', 'order', 'player']);
 });
 
 test('说明弹窗由脚本点「知道了」关掉，游戏内的也算', async ({ page }) => {

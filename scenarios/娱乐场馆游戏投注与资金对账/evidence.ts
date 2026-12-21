@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import type { Locator, Page, TestInfo } from '@playwright/test';
+import type { Frame, Locator, Page, TestInfo } from '@playwright/test';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
 import { describe, localTime, UnresolvedRound, type Plan } from './run';
 
@@ -41,6 +41,14 @@ export function frontSummary(venues: readonly Venue[], count: number, attempts: 
     (errors.length ? '。问题：' + errors.map(e => e.split(' | ').filter((_, i) => i === 1 || i === 3).join(' ')).join('；') : '');
 }
 
+// 要打码的会员编号、IP 和长单号。长数字和 IP 须在同一段文字里，
+// 否则数字键盘、一排赔率连起来也会被当成单号盖住，AI 就看不到按键
+export const privateText = (frame: Frame) => [
+  frame.getByText(/PLAYER\d+/i),
+  frame.locator("xpath=//body//*[text()[contains(translate(., '123456789', '000000000'), '00000000000')]]"),
+  frame.getByText(/(?:\d{1,3}\.){3}\d{1,3}/).and(frame.locator("xpath=//body//*[text()[string-length(.) - string-length(translate(., '.', '')) >= 3]]")),
+];
+
 // 仅存于本轮私有输出目录。主动留证，禁用未打码的默认失败截图和 trace。
 export class Evidence {
   lines: string[] = [];
@@ -68,7 +76,7 @@ export class Evidence {
       for (const frame of page.frames()) {
         mask.push(frame.locator('input[type=password],input[autocomplete=one-time-code],input#code,input#keyCode,img[alt="验证码"]'));
         for (const account of accounts()) mask.push(frame.getByText(account, { exact: false }));
-        mask.push(frame.getByText(/(?:PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{11,})/i));
+        mask.push(...privateText(frame));
       }
       if (admin) mask.push(page.locator('header,.dl-header,.ant-layout-header'));
       const viewport = page.viewportSize();

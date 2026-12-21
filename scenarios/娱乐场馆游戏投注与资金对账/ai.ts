@@ -134,6 +134,28 @@ async function stakeSeen(page: Page, stake: number) {
   return items.some(i => (i.text.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) ?? []).some(n => Number(n) === stake));
 }
 
+// 体育、电竞投注后有明确结果：出现成功提示，或电竞的投注栏关闭。没有就不能当作已投
+const submitLabel = /投注|下注|提交|可赢|可返还/;
+const hasReceipt = async (page: Page) => (await visibleItems(page)).some(i => /^(?:投注成功|下注成功|注单已确认)[!！。]?$/.test(i.text));
+// OP 体育、OP 电竞的金额框没填时显示限额，如「限额 10-200,000」「2-587」
+function limitShown(items: readonly { text: string }[], kind?: string) {
+  if (kind === '体育' && !items.some(i => i.text.includes('限额'))) return;
+  for (const { text } of items) {
+    const range = /(?:^|限额|\])\s*(\d[\d,]*)\s*-\s*(\d[\d,]{2,})$/.exec(text);
+    if (range) return Number(range[1].replace(/,/g, ''));
+  }
+}
+async function booked(page: Page, p: Point, before: string, kind: string, timeout: number) {
+  for (const end = Date.now() + timeout; ; await delay(500)) {
+    if (await hasReceipt(page)) return true;
+    if (kind === '电竞' && submitLabel.test(before)) {
+      const refused = (await visibleItems(page)).some(i => /失败|不足|变价|赔率.*(?:变|更新)|确认中|处理中/.test(i.text));
+      if (!refused && !submitLabel.test(await within(labelAt(page, p), '投注'))) return true;
+    }
+    if (Date.now() >= end) return false;
+  }
+}
+
 export const visitName = (v: Pick<Visit, 'kind' | 'venue'>) => v.kind ? v.kind + '（' + (v.venue || '没抽到场馆') + '）' : v.venue;
 
 // 游戏页顶栏的标题，不在游戏页时为空
@@ -142,7 +164,7 @@ const gameTitle = (page: Page) => within((async () =>
     ? (await page.locator('body').innerText()).trim().split('\n')[0].trim() : '')(), '');
 
 type Options = {
-  bridge: Pick<Bridge, 'ask'>; count: number; limit: number; skip: readonly string[]; maxSteps?: number; settle?: number;
+  bridge: Pick<Bridge, 'ask'>; count: number; limit: number; skip: readonly string[]; maxSteps?: number; settle?: number; confirm?: number;
   shot: (label: string) => Promise<string>; record: (bet: Bet) => void; log: (note: string) => void;
   random?: (n: number) => number; real?: boolean; kind?: string; game?: string; skipVenues?: readonly string[]; chose?: (venue: string) => void;
   // 返回打开该场馆的办法，不知道类型时为空
@@ -206,7 +228,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   let unseen: number | undefined;
   let retried = 0, picksAtRetry = 0, reentered = false;
   const steps = o.maxSteps ?? 45;
-  let opened = 0;
+  let opened = 0, least = 0;
   for (let step = 1; step <= steps; step++) {
     // 说明类弹窗只有「知道了」可点，脚本直接关，游戏内的也算
     for (const frame of page.frames()) {
@@ -229,12 +251,15 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
     const picture = await o.shot('step-' + step).catch(() => '截图失败，先看文字');
     const items = await visibleItems(page);
     const title = await gameTitle(page);
+    if (/^OP(?:体育|电竞)$/.test(visit.venue)) least = limitShown(items, kindOf()) ?? least;
     const left = o.count - visit.bets.length;
     const action = await o.bridge.ask([
       '【' + visitName(visit) + '】第 ' + step + '/' + steps + ' 步' + (visit.picks.length ? '，已抽中「' + visit.picks.at(-1) + '」' : ''),
       !visit.venue ? '目标：从「娱乐」进入「' + o.kind + '」类型，看完这个类型的全部场馆，用 venue 列全，由脚本随机抽一个'
         : left ? '目标：从「娱乐」进入 ' + visit.venue + '，' + (o.game ? '找到「' + o.game + '」，用 pick 列出它' : '用 pick 随机抽一个游戏（体育、电竞抽比赛，真人抽桌台）') + '，再投 ' + left + ' 笔，单笔选能投的最低额，不超过 ' + o.limit + ' 元。最低额超过上限就换一个游戏重新 pick，都超过再用 problem 写明最低额。'
         : '已投满。看清结果后用 finish 结束，不要再投。',
+      ...(left && ['体育', '电竞'].includes(kindOf() ?? '') ? ['提示：先进「早盘」再列比赛，不选滚球。点赔率后先用数字键填金额，金额框里像「10-200,000」的是限额，不是已填的金额。' +
+        (least ? '当前注单最低 ' + least + ' 元。' : '')] : []),
       ...(left && kindOf() === '电子' ? ['提示：抽中后会先到游戏详情页，点「真钱游戏」才进入游戏，试玩不算。']
         : left && kindOf() === '彩票' ? ['提示：玩法说明、盈利上限这类说明页不是故障，关闭或返回后继续选号、填金额。抽中的不能投就换一个彩种重新 pick。'] : []),
       ...(feedback ? ['上一步：' + feedback] : []),
@@ -305,7 +330,17 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           requireSafe(Number.isFinite(action.stake) && action.stake > 0 && action.stake <= o.limit, '金额须大于 0 且不超过 ' + o.limit + ' 元');
           const p = point(action);
           const to = action.toX === undefined ? undefined : point({ x: action.toX, y: action.toY });
-          requireSafe(!offLimits.test(await within(labelAt(page, p), '')), '这个按钮不在本次范围');
+          const label = await within(labelAt(page, p), '');
+          requireSafe(!offLimits.test(label), '这个按钮不在本次范围');
+          const sport = ['体育', '电竞'].find(k => k === kindOf());
+          if (sport) {
+            requireSafe(!label || submitLabel.test(label), '这个位置是「' + label.slice(0, 20) + '」，不是投注按钮，还没投注。选好赔率、填好金额后再点投注按钮');
+            if (/^OP(?:体育|电竞)$/.test(visit.venue)) {
+              requireSafe(limitShown(await visibleItems(page), sport) === undefined, '金额框还显示限额，说明金额没填，还没投注。先填金额');
+              requireSafe(action.stake >= least, '最低 ' + least + ' 元，还没投注。先清掉原来的金额再重新填');
+            }
+            requireSafe(!await hasReceipt(page), '上一笔的结果窗还开着，先关掉再投');
+          }
           const seen = await stakeSeen(page, action.stake);
           // 生产投注前，脚本核不到金额时让 AI 对着新截图再读一遍，两次一致才点
           if (o.real && !seen && unseen !== action.stake) {
@@ -326,6 +361,10 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
             await page.mouse.up();
           } else {
             await page.mouse.click(p.x, p.y);
+          }
+          // 没有成功提示就停，再投可能重复下单
+          if (sport && !await booked(page, p, label, sport, o.confirm ?? 30_000)) {
+            return end('第 ' + visit.bets.length + ' 笔点了投注，但没看到投注成功，不确定有没有投出去，已停止再投');
           }
           feedback = '已点一次投注并记账。没看到结果就 wait，不要重复点';
           break;
