@@ -14,7 +14,7 @@
   python scripts/test-env.py totp --stdin          # 从标准输入读临时密钥（Base32 或 otpauth:// 链接），用于注册时刚绑定的 2FA；不需要 test-env.toml
 
 文件查找：环境变量 AI_TEST_ENV_FILE → 当前目录 test-env.toml。
-当前环境：环境变量 AI_TEST_ENV → 文件顶层 default。
+当前环境：环境变量 AI_TEST_ENV → 团队账号目录（同目录有 base.toml）固定 uat → 文件顶层 default。
 敏感键（与 apps 的 testenv.py 一致）：键名含 password / passwd / pwd / secret / token / api_key / cookie。
 密钥名：TESTENV_ + 键路径大写、点换成下划线，例如 accounts.user.password → TESTENV_ACCOUNTS_USER_PASSWORD。
 AI 在 browser_type / browser_fill_form 中填写密钥名，Playwright MCP 自动换成真实值，响应中的真实值显示为 <secret>密钥名</secret>。
@@ -76,7 +76,9 @@ def load_env(path: Path, allow_production: bool = False) -> tuple[str, dict]:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise TestEnvError(f"读取 {path.name} 失败：{e}") from e
-    name = os.environ.get(ENV_NAME_VAR, "").strip() or str(data.get("default", "")).strip()
+    # 团队账号目录不看 default：/qa 约定没写环境就是 UAT，漏传时不能悄悄换成别的环境
+    fallback = "uat" if path.with_name("base.toml").is_file() else str(data.get("default", "")).strip()
+    name = os.environ.get(ENV_NAME_VAR, "").strip() or fallback
     if not name:
         raise TestEnvError(f"未指定环境：设置 {ENV_NAME_VAR}，或在 {path.name} 顶层写 default = \"<环境名>\"")
     env = data.get(name)

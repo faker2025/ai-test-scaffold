@@ -71,7 +71,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境拒绝运行，只有[娱乐场馆 AI 随机试玩](娱乐场馆游戏投注与资金对账/scenario.md#在生产运行)加 `--production` 时可以，只用生产测试会员和测试资金。
 
-- 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。
+- 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。没设置时，团队账号目录（同目录有 `base.toml`）里的文件固定用 `uat`，其他情况取文件顶层 `default`。
 - 娱乐场馆、体育：命令后加 `--env <环境键>`，如 `npm run scenario:sports -- --review --env test`，不写为 `uat`。这两个场景不读取当前终端的 `AI_TEST_ENV`，避免误用环境。
 - 投注场景还要求该环境写好 `venues`。非 `uat` 环境另须写 `sandbox = true`，由测试负责人确认用的是模拟额度后再加，缺少时在登录前停止。
 - 流水按环境区分会员，`--check` 和 `--resume` 必须用原轮次的环境。各环境共用轮次编号，用过的不能再用。

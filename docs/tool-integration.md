@@ -114,7 +114,7 @@ export AI_TEST_APPS_DIR=/path/to/apps
 | 项 | 说明 |
 |----|------|
 | 文件 | 复制 [`test-env.example.toml`](../test-env.example.toml) 为 `test-env.toml`，放在运行 CLI 的目录（建议脚手架根目录）；或用 `AI_TEST_ENV_FILE` 指定路径。`test-env.toml` 已被 `.gitignore` 忽略，**禁止入库** |
-| 当前环境 | 环境变量 `AI_TEST_ENV`，未设置时取文件顶层 `default` |
+| 当前环境 | 环境变量 `AI_TEST_ENV`，未设置时取文件顶层 `default`；`test-env.py` 读团队账号目录（同目录有 `base.toml`）时固定用 `uat` |
 | 占位符 | `{{路径}}`，相对当前环境：`{{pc_url}}`、`{{h5_url}}`、`{{api_base}}`、`{{accounts.user.username}}`、`{{accounts.user.password}}` |
 | 多账号 | `[<环境>.accounts.<账号键>]` 可配置任意多个；可选 `site`（登录地址键，如 `admin_url`；PC 与 H5 共用的会员账号写成列表 `["pc_url", "h5_url"]`）、`desc`（权限说明）。`python scripts/test-env.py show` 按账号分组列出 |
 | 生效范围 | android-cli：所有命令参数（含 `batch` 的各项）；api-cli：请求 JSON 中的所有字符串（url、headers、bodyParams 等） |

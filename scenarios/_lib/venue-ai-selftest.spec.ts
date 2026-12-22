@@ -321,7 +321,7 @@ test('OP彩票确认面板盖住「开始」、按钮文字拆开或出来得晚
   }
   // 脚本没等到面板，AI 可以补点一次
   const tap: Action = { do: 'tap', x: 190, y: 625 };
-  const late = await play('确认投注', 2500, [{ do: 'wait', seconds: 3 }, tap, tap, { do: 'finish' }]);
+  const late = await play('确认投注', 2500, [{ do: 'wait', seconds: 3 }, tap, tap, { do: 'wait', seconds: 1 }, { do: 'finish' }]);
   expect(late.asked[2]).toContain('用 tap 点一次');
   expect(late.hits).toBe(1);
   expect(late.visit.problem).toBeUndefined();

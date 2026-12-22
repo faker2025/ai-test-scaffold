@@ -42,9 +42,9 @@
 
 ```bash
 # 只注册：跑完 S1 就结束
-SCENARIO_ONLY=S1 AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+SCENARIO_ONLY=S1 AI_TEST_ENV=uat python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
 # 只登录：登录已保存的会员，「我的」页显示该用户名就结束，不改资料
-SCENARIO_ONLY=LOGIN SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+SCENARIO_ONLY=LOGIN SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=uat python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
 ```
 
 - 注册成功后马上把用户名和登录密码存进本人的账号文件，之后可以补绑。存不进去时有 `[WARN]`，不影响注册结果。
@@ -55,7 +55,7 @@ SCENARIO_ONLY=LOGIN SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=test python scripts
 不注册新账号，登录已保存的会员，先读安全中心和个人资料的状态，只补未绑定的项，已绑定的记 `SKIP`：
 
 ```bash
-SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=test python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
+SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=uat python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
 ```
 
 - 用户名不限格式，但须先存进本人的账号文件。后台账号和只存了用户名的收款会员不能补绑。

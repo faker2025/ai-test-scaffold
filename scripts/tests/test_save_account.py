@@ -68,6 +68,19 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(self.read()["admin"]["username"], "mock_admin")
         self.assertIn("# 收款会员", (self.dir / "owen.toml").read_text(encoding="utf-8"))
 
+    def test_missing_env_means_uat_in_team_dir(self):
+        sit_default = BASE.replace('default = "uat"', 'default = "test"')
+        (self.dir / "base.toml").write_text(sit_default, encoding="utf-8")
+        check = lambda env, **kw: self.tool("check-accounts", "注册到完善个人资料", env=env, **kw)[1]
+        self.assertIn("/qa 存账号 UAT 后台", check(""))  # 还没有个人文件，读 base.toml
+        self.assertIn("/qa 存账号 SIT 后台", check("test"))
+        self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="")[0], 0)
+        self.assertEqual(self.read()["admin"]["username"], "mock_owen")
+        self.assertIn("[OK] UAT", check(""))  # 已有个人文件
+        (self.dir / "own").mkdir()  # 不在团队目录时仍按 default
+        (self.dir / "own" / "test-env.toml").write_text(sit_default, encoding="utf-8")
+        self.assertIn("/qa 存账号 SIT 后台", check("", name="own/test-env.toml"))
+
     def test_production_only_opens_for_the_ai_spec(self):
         (self.dir / "ai.spec.ts").write_text("", encoding="utf-8")
         (self.dir / "echo.py").write_text("import os; print('flag', os.environ.get('TESTENV_PRODUCTION'))", encoding="utf-8")
