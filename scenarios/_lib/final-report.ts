@@ -7,8 +7,9 @@ import type { Reporter, TestCase, TestResult } from '@playwright/test/reporter';
 import type { TestInfo } from '@playwright/test';
 import { redact } from './redact-reporter';
 
-/** 未确认：自动化没操作成功，还不能判定业务有没有问题。不给 status 且步骤已开始，按「未确认」算 */
-export type Status = 'PASS' | 'FAIL' | '未确认' | 'BLOCKED' | 'SKIP' | '未执行';
+/** 未确认：自动化没操作成功，还不能判定业务有没有问题。不给 status 且步骤已开始，按「未确认」算。
+ *  未核单：没有注单可以核对，只查了后台能不能打开，不能算核单通过 */
+export type Status = 'PASS' | 'FAIL' | '未确认' | 'BLOCKED' | '未核单' | 'SKIP' | '未执行';
 /** match 用来把截图名、报错和步骤归到这一行，默认按段号认，如 S5 认「CP5-2 …」「FAIL S5」 */
 type Row = { id: string; name: string; expected: string; match?: string; status?: Status; actual?: string };
 type Meta = { mode?: string; account?: string; run?: string; next?: string };
@@ -48,7 +49,7 @@ export type RunData = {
   version: { commit: string; changed: string };
 };
 
-const icon: Record<Status, string> = { PASS: '✅', FAIL: '❌', 未确认: '⚠️', BLOCKED: '⛔', SKIP: '➖', 未执行: '⏸️' };
+const icon: Record<Status, string> = { PASS: '✅', FAIL: '❌', 未确认: '⚠️', BLOCKED: '⛔', 未核单: '➖', SKIP: '➖', 未执行: '⏸️' };
 const severity: Status[] = ['FAIL', '未确认', 'BLOCKED'];
 
 const advice: Partial<Record<Status, string>> = {
@@ -73,8 +74,8 @@ export function buildReport(d: RunData): { result: string; text: string; html: (
     if (data.row) rows.set(data.row.id, { ...rows.get(data.row.id), ...data.row });
     if (data.problem) problems.push(data.problem);
   }
-  // 软断言不经过脚本的 catch，只在结果里有。「失败的…」是脚本自己的汇总断言，内容前面都登记过
-  for (const e of d.errors) if (!/^失败的/.test(e)) problems.push({ level: 'FAIL', text: e });
+  // 软断言不经过脚本的 catch，只在结果里有。「失败的…」和「时间 | 阶段 | BLOCKED | …」是脚本自己的汇总，内容前面都登记过
+  for (const e of d.errors) if (!/^失败的|\| BLOCKED \|/.test(e)) problems.push({ level: 'FAIL', text: e });
 
   const used = new Set<unknown>();
   const list = [...rows.values()].map(row => {
@@ -96,11 +97,12 @@ export function buildReport(d: RunData): { result: string; text: string; html: (
   const open = count('未确认') + count('BLOCKED') + count('未执行');
   let result = count('FAIL') ? 'FAIL' : open || !list.length ? count('PASS') ? '部分完成' : 'BLOCKED'
     : !d.passed ? 'FAIL' : count('PASS') ? 'PASS' : meta.mode?.includes('预演') ? '仅预演，未执行' : '没有要执行的步骤';
-  if (result === 'PASS' && d.version.changed) result = '待复核';
+  if (result === 'PASS') result = d.version.changed ? '待复核' : meta.mode?.includes('不提交') ? '仅复核，未提交' : count('未核单') ? '未核单' : 'PASS';
+  const looked = result === '仅复核，未提交' || result === '未核单';
   const tally = (Object.keys(icon) as Status[]).filter(count).map(s => `${s} ${count(s)}`).join('，');
-  const todo = list.filter(r => !['PASS', 'SKIP'].includes(r.status));
+  const todo = list.filter(r => !['PASS', '未核单', 'SKIP'].includes(r.status));
   const rest = d.shots.filter(s => !used.has(s));
-  const mark = result === 'PASS' ? '✅' : result === 'FAIL' ? '❌' : result === 'BLOCKED' ? '⛔' : count('SKIP') === list.length && list.length ? '➖' : '⚠️';
+  const mark = result === 'PASS' ? '✅' : result === 'FAIL' ? '❌' : result === 'BLOCKED' ? '⛔' : looked || count('SKIP') === list.length && list.length ? '➖' : '⚠️';
   const facts = [`环境：${d.env || '未知'}`, `模式：${meta.mode ?? '未知'}`, `账号：${meta.account ?? '无'}`, ...(meta.run ? [`轮次：${meta.run}`] : []), `耗时：${span(d.duration)}`];
   const when = `${at(d.started)} 至 ${at(d.started + d.duration).slice(11)}（上海时间）`;
   const version = `脚手架版本 ${d.version.commit}，${d.version.changed ? `⚠️ ${d.version.changed}，本次结果不能用来验收` : '脚本没有改动'}`;
@@ -114,6 +116,7 @@ export function buildReport(d: RunData): { result: string; text: string; html: (
       if (r.status === '未执行' || r.status === 'SKIP') return [head];
       // 通过的只补有用的内容，如订单号、注单号
       if (r.status === 'PASS') return r.actual === '与预期一致' ? [head] : [head, `　　${indent(r.actual)}`];
+      if (r.status === '未核单') return [head, `　　${indent(r.actual)}`];
       return [head, `　　预期：${r.expected}`, `　　实际：${indent(r.actual)}`, `　　说明：${advice[r.status]}`];
     }),
     ...(others.length ? ['', '其他问题', ...others.map(t => `• ${t}`)] : []),
@@ -123,7 +126,7 @@ export function buildReport(d: RunData): { result: string; text: string; html: (
 
   const html = (image: (shot: string) => string) => {
     const pictures = (shots: string[]) => shots.map(s => `<figure><img src="${image(s)}" alt="${esc(s)}" onclick="this.classList.toggle('big')"><figcaption>${esc(s.replace(/\.png$/, ''))}</figcaption></figure>`).join('');
-    const tone = (s: string) => s === 'PASS' ? 'ok' : s === 'FAIL' ? 'bad' : s === 'SKIP' || s === '未执行' ? 'off' : 'warn';
+    const tone = (s: string) => s === 'PASS' ? 'ok' : s === 'FAIL' ? 'bad' : ['SKIP', '未执行', '未核单', '仅复核，未提交', '仅预演，未执行'].includes(s) ? 'off' : 'warn';
     return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(`${d.title} ${result}`)}</title>
 <style>
 body{font:15px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:#1f2933;background:#f4f6f8;margin:0;padding:24px}

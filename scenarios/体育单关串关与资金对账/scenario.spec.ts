@@ -10,7 +10,8 @@ import { reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
 import { loginMember, recoverAll } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
-import { Journal, ledgerRoot, localDay, localTime, requireSafe, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { safeReason } from '../娱乐场馆游戏投注与资金对账/evidence';
+import { Journal, ledgerRoot, localDay, localTime, requireSafe } from '../娱乐场馆游戏投注与资金对账/run';
 import { planFrom, preflight } from './plan';
 import { kinds, providers, labelOf, type Slip } from './model';
 import { gapNote, minNext, SportsLedger } from './ledger';
@@ -19,13 +20,6 @@ import { verifySports, sportsDays } from './admin';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 test.describe.configure({ retries: 0 });
-
-function reason(err: unknown) {
-  if (err instanceof UnresolvedRound) return err.message;
-  const first = err instanceof Error ? err.message.split('\n')[0] : '';
-  return /^[\u4e00-\u9fa5A-Za-z0-9，。 /、，：\-须]{1,90}$/.test(first) && /[\u4e00-\u9fa5]/.test(first) &&
-    !/密钥|密码|令牌|验证码|\d{7,}/.test(first) ? first : '页面控件、网络或身份校验未完成，需核对本段证据';
-}
 
 test('体育单关串关与资金对账', async ({ headless }, info) => {
   test.skip(info.project.name !== 'h5', '体育页仅使用 H5 入口');
@@ -58,11 +52,11 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
   });
   reportRow(info, { id: 'S1', name: '登录与准备', expected: '会员和后台都登录成功', match: '^(S1|cp-1|fail-1)(?!\\d)', ...skip });
   if (plan.mode !== 'check') for (const provider of providers) for (const kind of kinds) reportRow(info, {
-    id: labelOf(provider, kind), name: '投注 ' + plan.amount + ' 元',
+    id: labelOf(provider, kind), name: review ? '填写注单，不投注' : '投注 ' + plan.amount + ' 元',
     expected: review ? '能填好注单，不提交' : '提交一次，前台受理，体育余额减少 ' + plan.amount,
     match: '^(S[234] ' + labelOf(provider, kind) + '|cp-[234]-' + provider.toLowerCase() + '-' + kind + ')(?![a-z0-9])', ...skip,
   });
-  reportRow(info, { id: 'S5', name: '后台核单', expected: review ? '后台能按场馆、日期和会员查询' : '每张注单都在后台查到，会员、场馆、金额和对阵一致', match: '^(S5|cp-5|fail-5)(?!\\d)', ...skip });
+  reportRow(info, { id: 'S5', name: review ? '后台查询检查' : '后台核单', expected: review ? '后台能按场馆、日期和会员查询' : '每张注单都在后台查到，会员、场馆、金额和对阵一致', match: '^(S5|cp-5|fail-5)(?!\\d)', ...skip });
   async function shot(page: Page, label: string, masks: Locator[] = []) {
     if (await page.locator('input[type=password]:visible,input#code:visible').count()) return;
     const mask = [...masks];
@@ -81,7 +75,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
     await info.attach(name, { path: info.outputPath(name), contentType: 'image/png' });
   }
   const fail = async (e: unknown, page?: Page) => {
-    log('BLOCKED', reason(e));
+    log('BLOCKED', safeReason(e));
     if (page && !page.isClosed()) await shot(page, 'fail-' + stage.slice(1, 2)).catch(() => {});
   };
   try {
@@ -219,7 +213,8 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
           log('人工复核', '已按人工复核登记 ' + plan.reviewed + '，保留原始状态');
         }
         log('SKIP', 'CP5-2 本次未自动逐笔核销');
-        reportRow(info, { id: 'S5', status: 'PASS', actual: review ? '查询正常' : '已按人工复核登记 ' + plan.reviewed });
+        reportRow(info, { id: 'S5', ...(review ? { status: '未核单', actual: '复核不投注，没有注单可核对，只确认了后台能查询' }
+          : { status: 'PASS', actual: '已按人工复核登记 ' + plan.reviewed + '，脚本没有逐笔核对' }) });
         return;
       }
       let progress = '';

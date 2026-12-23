@@ -55,6 +55,24 @@ test('软断言、阻塞和笔号归到对应步骤，检查点不符盖过通�
   expect(text).toMatch(/其他问题\n• 别的错误/);
 });
 
+test('没有注单可核对时不打勾，复核不写成通过，汇总错误不重复列', () => {
+  const info = fake();
+  reportMeta(info, { mode: '复核，不提交' });
+  reportRow(info, { id: 'S1', name: '登录', expected: 'x', status: 'PASS', actual: '与预期一致' });
+  reportRow(info, { id: 'OP 单关', name: '填写注单，不投注', expected: 'x', match: '^S[234] OP 单关', status: 'PASS', actual: '与预期一致' });
+  reportRow(info, { id: 'S5', name: '后台查询检查', expected: 'x', status: '未核单', actual: '没有注单可核对' });
+  const review = buildReport(run(info, { passed: true }));
+  expect(review.result).toBe('仅复核，未提交');
+  expect(review.text).toMatch(/➖ S5 后台查询检查：未核单\n　　没有注单可核对/);
+  reportMeta(info, { mode: '查单' });
+  expect(buildReport(run(info, { passed: true })).result).toBe('未核单');
+  reportProblem(info, '未确认', 'S2 OP 单关 没有盘口');
+  const failed = buildReport(run(info, { errors: ['2026-12-23 14:42:22 | S2 OP 单关 | BLOCKED | 没有盘口'] }));
+  expect(failed.result).toBe('部分完成');
+  expect(failed.text).toContain('⚠️ OP 单关');
+  expect(failed.text).not.toContain('其他问题');
+});
+
 test('只告警不影响结论，预演不算通过，没开始和做到一半超时都写清楚', () => {
   const warned = fake();
   reportRow(warned, { id: 'OP体育', name: '投注', expected: 'x', match: 'OP体育', status: 'PASS', actual: '已核对' });

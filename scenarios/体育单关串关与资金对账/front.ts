@@ -81,9 +81,9 @@ export async function openProvider(page: Page, provider: Provider, amount: numbe
   await expect(tab).toHaveAttribute('aria-selected', 'true');
   await early(page).click();
   const football = page.getByText('足球', { exact: true }).filter({ visible: true });
-  await expect(football).toHaveCount(1);
+  await expect(football, '早盘里没有找到「足球」').toHaveCount(1);
   await football.click();
-  await expect(choices(page).first()).toBeVisible({ timeout: 45000 });
+  await expect(choices(page).first(), '等了 45 秒，' + provider + ' 早盘足球没有出现可选的「大小」盘口').toBeVisible({ timeout: 45000 });
   await choices(page).first().click({ trial: true });
   requireSafe(!await tabs(page).count() && !await overlay(page).count(), '发现已有选择，不清空未知草稿');
   requireSafe(!/一键投注|快速投注|极速投注/.test(await page.locator('body').innerText()), '需先复核快捷投注模式');
@@ -95,6 +95,7 @@ export async function openProvider(page: Page, provider: Provider, amount: numbe
     last = value;
     return ready;
   }, { timeout: waitMs, message: '体育余额未稳定或不足' }).toBe(true).catch(err => {
+    requireSafe(last < 0 || last >= amount, '体育余额 ' + last + ' 元，不够投注 ' + amount + ' 元');
     if (last < amount || last >= floor) throw err;
   });
   return last;

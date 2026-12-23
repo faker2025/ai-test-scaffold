@@ -161,6 +161,8 @@ python scripts/test-env.py run npx playwright test --config scenarios/playwright
 |------|------|
 | PASS | 计划的步骤全部通过，脚本没有改动 |
 | 待复核 | 步骤都通过，但 `scenarios/`、`scripts/` 有改动或提交没进主分支，不能用来验收 |
+| 仅复核，未提交 | 复核模式走完了，没有真实提交，不能当作投注或存取款通过 |
+| 未核单 | 没有注单可以核对，只确认了后台能查询 |
 | 部分完成 | 有步骤未确认、阻塞或没执行 |
 | FAIL | 有检查点不符 |
 | BLOCKED | 一步都没通过 |

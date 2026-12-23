@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import type { Frame, Locator, Page, TestInfo } from '@playwright/test';
-import { reportMeta, reportProblem, reportRow } from '../_lib/final-report';
+import { reportMeta, reportProblem, reportRow, type Status } from '../_lib/final-report';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
 import { describe, localTime, UnresolvedRound, type Plan } from './run';
 
@@ -70,13 +70,13 @@ export class Evidence {
     });
     reportRow(this.info, { id: 'S1', name: '登录与准备', expected: mode === 'new' || mode === 'review' ? '会员和后台都登录成功' : '后台登录成功', ...skip });
     for (const venue of only) reportRow(this.info, {
-      id: venue, name: '投注和对账', match: venue,
+      id: venue, name: mode === 'review' ? '进场检查，不投注' : mode === 'check' || mode === 'date' ? '后台核单' : this.plan.prepare ? '定位检查，不投注' : '投注和对账', match: venue,
       expected: mode === 'new' && !this.plan.prepare ? count + ' 笔都受理，后台查到注单，金额一致，余额收回且钱包对得上' : '只检查，不投注，后台能查到对应记录', ...skip,
     });
   }
 
-  passed(id: string, actual: string) {
-    reportRow(this.info, { id, status: 'PASS', actual });
+  passed(id: string, actual: string, status: Status = 'PASS') {
+    reportRow(this.info, { id, status, actual });
   }
 
   log(stage: string, status: 'PASS' | 'WARN' | 'BLOCKED' | 'SKIP' | '观察', note: string) {

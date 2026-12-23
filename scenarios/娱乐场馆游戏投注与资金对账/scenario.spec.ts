@@ -245,8 +245,10 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
             evidence.log('S5 ' + job.venue + ' 钱包', status, note);
           }
           evidence.log('CP6-1 ' + job.venue, 'PASS', '场馆、投注日和会员均已核对');
-          const list = journal?.attempts.filter(a => a.venue === job.venue) ?? [];
-          evidence.passed(job.venue, list.length ? '投注 ' + list.map(a => a.amount + ' 元' + (a.ticket ? '（注单尾号 ' + a.ticket + '）' : '')).join('、') + '，后台已核对' : '没有投注，后台查询正常');
+          const list = journal?.attempts.filter(a => a.venue === job.venue && !a.status.startsWith('not-')) ?? [];
+          // 没有注单就没有核对，不能算通过
+          if (!list.length) evidence.passed(job.venue, '没有注单可核对，只确认了后台能查询', write && !plan.prepare ? '未确认' : '未核单');
+          else evidence.passed(job.venue, '投注 ' + list.map(a => a.amount + ' 元' + (a.ticket ? '（注单尾号 ' + a.ticket + '）' : '')).join('、') + '，后台已核对');
         } catch (e) {
           await evidence.failed(admin, '6', job.venue, true);
           evidence.log('S6 ' + job.venue, 'BLOCKED', safeReason(e));

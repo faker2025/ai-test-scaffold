@@ -167,6 +167,8 @@ export async function checkFront(page: Page, root: string) {
   assert.equal(await openProvider(page, 'EB', 10, 60.53), 60.53);
   await wallet('40.00');
   assert.equal(await openProvider(page, 'EB', 10, 60.53, 2500), 40);
+  await wallet('4.00');
+  await assert.rejects(openProvider(page, 'EB', 10, 0, 2500), /体育余额 4 元，不够投注 10 元/);
   await wallet('60.53');
   // 用新的独立流水证明在点击及写入待核之前就已拒绝超限、错误总本金和变价。
   const guard = SportsLedger.create(join(root, 'guard'), '20261216-02', 'mock-member');
