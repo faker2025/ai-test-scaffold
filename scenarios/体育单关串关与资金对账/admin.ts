@@ -180,8 +180,8 @@ export async function pollSports(member: string, orders: readonly Order[], query
 }
 
 export async function verifySports(page: Page, member: string, orders: readonly Order[],
-    shot: (label: string, masks: Locator[]) => Promise<void>, log: (text: string) => void): Promise<void> {
+    shot: (label: string, masks: Locator[]) => Promise<void>, log: (text: string) => void, progress?: (text: string) => void): Promise<void> {
   let frame = 0;
   await pollSports(member, orders, (provider, days) => readOrderTable(page, venue[provider], member, days,
-    masks => shot('admin-' + provider.toLowerCase() + '-' + (++frame), masks)), log);
+    masks => shot('admin-' + provider.toLowerCase() + '-' + (++frame), masks)), log, undefined, progress);
 }

@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
 import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
+import { envLabel, failLevel, reportMeta, reportRow } from '../_lib/final-report';
 import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
@@ -317,6 +318,18 @@ function errorLine(e: unknown): string {
 
 // ---------- 段落调度 ----------
 type SegResult = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIP';
+/** 最终报告里的步骤和预期，与 scenario.md 的检查点一致 */
+const STEPS: Record<string, [string, string]> = {
+  S1: ['注册新账号', '提示「注册成功」，「我的」页显示新用户名和「加入OP7 已 0 天」'],
+  S2: ['完善真实姓名', '个人资料页姓名显示为首字母加 **'],
+  S3: ['设置支付密码', '提示「设置成功」，安全中心显示支付密码「已完成」'],
+  S4: ['绑定微软安全令牌', '提示「绑定成功」，安全中心显示微软安全令牌「已完成」'],
+  S5: ['绑定银行卡', '提示「添加成功」，列表显示工商银行、储蓄卡和本次卡号后 2 位'],
+  S6: ['绑定虚拟币', '提示「添加成功」，列表显示 USDT-TRC20 和本次地址后 2 位'],
+  S7: ['绑定数字货币', '提示「添加成功」，列表显示 TOPAY 和本次地址后 4 位'],
+  S8: ['绑定支付宝', '提示「添加成功」，列表显示 Alipay 和本次账号'],
+  S9: ['绑定邮箱', '后台查到验证码，提示「绑定成功」，安全中心显示安全邮箱「已完成」'],
+};
 
 // ---------- 场景 ----------
 // 后台同账号重复登录会互相挤掉，先登记占用再打开页面
@@ -348,6 +361,14 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
   const noFailShot = new Set<string>();
   const countFailed = new Set<string>();
   console.log(`[账号] ${loginOnly ? '登录已有账号' : resume ? '补绑已有账号' : '本次注册的用户名'}：${p.username}`); // 失败时也能按名字找到账号
+
+  const who = `${envLabel()} ${p.username}`;
+  reportMeta(testInfo, {
+    mode: loginOnly ? '只登录' : registerOnly ? '只注册' : resume ? '补绑' : '完整流程', account: p.username,
+    next: loginOnly ? '看截图停在哪一步，处理后重新登录' : resume ? `处理后发送 /qa 补绑 ${who}，已完成的会自动跳过` : `注册没有确认成功。先在后台查有没有会员 ${p.username}，没有再重新执行`,
+  });
+  if (loginOnly) reportRow(testInfo, { id: 'LOGIN', name: '登录已有账号', expected: '「我的」页显示该用户名', match: '^(?:FAIL )?LOGIN|^CP1-2' });
+  else for (const id of registerOnly ? ['S1'] : resume ? resume.only : Object.keys(STEPS)) reportRow(testInfo, { id, name: STEPS[id][0], expected: STEPS[id][1] });
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },
@@ -389,6 +410,11 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
           await fn();
         }
         results[id] = results[id] ?? 'PASS';
+        const missed = unstable.filter((t) => t.startsWith(`CP${id.slice(1)}-`));
+        const odd = countFailed.has(id) && failures.find((t) => t.startsWith(`CP${id.slice(1)}-`));
+        if (results[id] === 'PASS') reportRow(testInfo, { id, status: odd ? 'FAIL' : 'PASS', actual: odd ? `绑定成功，但 ${odd}` : `与预期一致${missed.length ? `。瞬时提示没捕获到：${missed.join('、')}` : ''}` });
+        // 会员已经建好，之后没做完的都用同一个账号补，不再注册新的
+        if (id === 'S1' && !registerOnly) reportMeta(testInfo, { next: `用同一个账号接着做，发送 /qa 补绑 ${who}，已完成的会自动跳过，不要重新注册` });
       } catch (e) {
         results[id] = 'FAIL';
         // 第 3 层：说明挡路的弹窗
@@ -396,6 +422,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
         const tips = id === 'S4' ? '' : await recentToasts(page);
         const blocker = noFailShot.has(id) ? '' : await describeBlocker(page, e);
         failures.push(`${id}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}${tips ? `｜页面提示：${tips}` : ''}`);
+        reportRow(testInfo, { id, status: failLevel(e), actual: failures.at(-1) });
         if (!noFailShot.has(id)) await checkpointShot(page, testInfo, `FAIL ${id}`).catch(() => {});
       }
     });
@@ -423,6 +450,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     await test.step('读取绑定状态', async () => {
       const bound = await readBound(page);
       const skipped = resume.only.filter((id) => bound[id]);
+      for (const id of skipped) reportRow(testInfo, { id, status: 'SKIP', actual: '以前已绑定，本轮在页面上看到了，没有重新测' });
       resume.only = planResume(resume, bound);
       console.log(`[补绑] 要补 ${resume.only.join('、') || '无'}；已绑定跳过 ${skipped.join('、') || '无'}`);
       await page.goto(base() + 'zh/mine/mine_h5'); // S2 从「我的」页开始
@@ -651,6 +679,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     .map(([k, v]) => `${k} ${v === 'PASS' && countFailed.has(k) ? 'FAIL（绑定成功，页面数量自相矛盾）' : v}`)
     .join('；');
   testInfo.annotations.push({ type: '段结果', description: summary });
+  if (countFailed.size && Object.values(results).every((v) => v === 'PASS' || v === 'SKIP')) reportMeta(testInfo, { next: '资料都已绑定，不用重跑。请人工核对安全中心的待优化数量' });
   console.log(`[段结果] ${summary}`);
   const pops = popupLog(page).filter((e) => e.layer === 2);
   if (pops.length) testInfo.annotations.push({ type: '未登记弹窗（请登记到 _lib/popups.ts）', description: pops.map((e) => `${e.name} → ${e.action}`).join('；') });

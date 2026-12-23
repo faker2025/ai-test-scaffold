@@ -15,6 +15,7 @@ import { expect, type Page, type Frame, type Browser, type Locator } from '@play
 import { test } from '../_lib/browser';
 import { env, checkpointShot, totpFromSecret } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
+import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import * as fs from 'node:fs';
 import { loginAdmin, DEFAULT_ADMIN_STORAGE } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
@@ -378,7 +379,33 @@ test('存取款', async ({ page, browser }, testInfo) => {
 
   /** 失败马上输出，运行中就能看到，不等到最后 */
   const withApi = (msg: string) => msg + (apiError() && !msg.includes('接口失败') ? `｜接口失败：${apiError()}` : '');
-  const fail = (msg: string) => { failures.push(withApi(msg)); console.log(`[失败] ${withApi(msg)}`); };
+  const fail = (msg: string, e?: unknown) => {
+    failures.push(withApi(msg));
+    console.log(`[失败] ${withApi(msg)}`);
+    reportProblem(testInfo, failLevel(e), withApi(msg));
+  };
+  // 最终报告的步骤。match 把 D1、W1、T1 这类笔号归到存款、取款、互转
+  const front = '^(?:FAIL |BLOCKED |DRY )?(?:';
+  const listed = (kind: 'D' | 'W', i: number) => ordersArg ? new RegExp(`(^|,)\\s*${kind}:`).test(ordersArg) : Number(verifyOnly?.split(',')[i]) > 0;
+  const plan: [string, string, string, string, boolean][] = [
+    ['S0', '登录与准备', '付款会员登录成功，读到钱包余额、存款渠道和提现方式', front + 'S0|CP0)', !verifyOnly],
+    ['S1', '存款', `随机 2 个渠道各存 ${DEPOSIT_AMOUNT}，前台交易记录有对应订单号，金额一致`, front + 'S1 |CP1 |D\\d)', !verifyOnly && !transferOnly && !withdrawOnly],
+    ['S2', '取款', `${withdrawOnly ? '指定方式' : '随机 2 种方式'}各取 ${WITHDRAW_AMOUNT}，前台记录有对应订单号，状态「处理中」，钱包金额变化一致`, front + 'S2 |CP2|W\\d)', !verifyOnly && !transferOnly],
+    ['S3', '后台核对存款', '每笔存款按订单号查到唯一一条，会员、金额、收款方式一致', front + 'S3 |CP3)', verifyOnly ? listed('D', 0) : !transferOnly && !withdrawOnly],
+    ['S4', '后台核对取款', '每笔取款按订单号查到唯一一条，会员、金额、取款方式一致', front + 'S4 |CP4)', verifyOnly ? listed('W', 1) : !transferOnly],
+    ['S5', '会员互转', `向收款会员转 ${TRANSFER_AMOUNT}，前台记录有对应订单号，金额和收款账号一致`, front + 'S5 |CP5|T\\d)', !verifyOnly && !withdrawOnly],
+    ['S6', '后台核对互转', '按订单号查到唯一一条，付款会员、收款会员、金额一致', front + 'S6 |CP6)', verifyOnly ? /T:/.test(ordersArg) : !withdrawOnly],
+  ];
+  reportMeta(testInfo, {
+    mode: dryRun ? '复核，不提交' : verifyOnly ? '只核对已有订单' : withdrawOnly ? '只取款' : transferOnly ? '只互转' : '完整流程',
+    account: `付款 ${members.payer}，收款 ${members.payee ?? '无'}`,
+    next: '不要直接重跑，先拿上面的订单号到后台查清楚，再决定补哪一项',
+  });
+  for (const [id, name, expected, match, on] of plan) {
+    if (on) reportRow(testInfo, { id, name, expected, match, ...(dryRun && /S[346]/.test(id) ? { status: 'SKIP' as const, actual: '复核不提交，没有新订单' } : {}) });
+  }
+  const done = (id: string, actual: string) => reportRow(testInfo, { id, status: 'PASS', actual: dryRun ? '表单检查完成，没有提交' : actual });
+  const numbers = (orders: Order[]) => `${orders.length} 笔：${orders.map((o) => `${o.label} 订单号 ${o.orderId} 金额 ${o.amount}`).join('；') || '无'}`;
   /** 会员登录失效，或交易记录接口一直失败时，提交了也核对不了，不再继续提交 */
   let lost = '';
   const checkLogin = async () => {
@@ -392,7 +419,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
   };
   /** 一段出错只记下来，后面的段照常跑；测试结束时仍判失败 */
   const keepGoing = async (what: string, fn: () => Promise<void>) => {
-    try { await fn(); } catch (e) { fail(`${what}：${errorLine(e)}`); }
+    try { await fn(); } catch (e) { fail(`${what}：${errorLine(e)}`, e); }
   };
 
   let depositChannels: Channel[] = [];
@@ -443,6 +470,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
 
   if (!verifyOnly) await test.step('S0 登录与准备', async () => {
     await loginH5(page);
+    done('S0', '登录成功');
     if (transferOnly) return;
     await keepGoing('S0 读余额', async () => void (wallets0 = await readWallets(page)));
     const walletsRead = !failures.length;
@@ -542,15 +570,16 @@ test('存取款', async ({ page, browser }, testInfo) => {
       } catch (e) {
         // 弹窗兜底第 3 层：只说明挡路的弹窗，不重试（重试可能重复提交订单）
         const blocker = await describeBlocker(page, e);
-        fail(`${label}：${errorLine(e)}${tip ? `｜充值时${tip}` : ''}${blocker ? `｜${blocker}` : ''}`);
+        fail(`${label}：${errorLine(e)}${tip ? `｜充值时${tip}` : ''}${blocker ? `｜${blocker}` : ''}`, e);
         await checkpointShot(page, testInfo, `FAIL ${label}`);
         await checkLogin();
       }
     }
+    if (depositChannels.length) done('S1', numbers(depositOrders));
   });
 
   if (!verifyOnly && !transferOnly) await test.step('S2 取款', async () => {
-    if (lost) return;
+    if (lost) return reportProblem(testInfo, 'BLOCKED', `S2 ${lost}`);
     if (withdrawBlocked) {
       testInfo.annotations.push({ type: 'S2 BLOCKED', description: withdrawBlocked });
       // 预演仍可检查收款区和表单，但始终停在提交前。
@@ -604,14 +633,15 @@ test('存取款', async ({ page, browser }, testInfo) => {
       } catch (e) {
         // 弹窗兜底第 3 层：只说明挡路的弹窗，不重试（重试可能重复提交订单）
         const blocker = await describeBlocker(page, e);
-        fail(`${label}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}`);
+        fail(`${label}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}`, e);
         await checkpointShot(page, testInfo, `FAIL ${label}`);
         await checkLogin();
       }
     }
+    if (withdrawMethods.length) done('S2', numbers(withdrawOrders));
     if (lost) return;
     // CP2-4：中心钱包减少、锁定钱包增加 200 × 成功笔数（答复 #2 已确认）
-    const w = await readWallets(page).catch((e) => void fail(`CP2-4 取款后余额：${errorLine(e)}`));
+    const w = await readWallets(page).catch((e) => void fail(`CP2-4 取款后余额：${errorLine(e)}`, e));
     if (!w) return; // 不中断后台核对，也不盖住各笔的失败原因（2026-12-12 UAT 实跑）
     const moved = WITHDRAW_AMOUNT * withdrawOrders.length;
     testInfo.annotations.push({ type: '取款后余额', description: `中心钱包 ${w.center.toFixed(2)}，锁定钱包 ${w.locked.toFixed(2)}` });
@@ -656,6 +686,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         testInfo.annotations.push({ type: `后台 ${o.label}`, description: cells.join(' | ').slice(0, 300) });
       }
       await checkpointShot(admin, testInfo, 'CP3 后台存款信息');
+      done('S3', `后台查到 ${numbers(depositOrders)}`);
     }));
 
     if (withdrawOrders.length) await keepGoing('S4 后台核对取款', () => test.step('S4 后台核对取款订单', async () => {
@@ -683,12 +714,13 @@ test('存取款', async ({ page, browser }, testInfo) => {
         });
       }
       await checkpointShot(admin, testInfo, 'CP4 后台取款信息');
+      done('S4', `后台查到 ${numbers(withdrawOrders)}`);
     }));
   });
 
   // 放在后台核对之后：S4 要求提现单仍是「待审核」，而互转要求银行卡提现已完成
   if (!verifyOnly && !withdrawOnly) await test.step('S5 会员互转', async () => {
-    if (lost) return;
+    if (lost) return reportProblem(testInfo, 'BLOCKED', `S5 ${lost}`);
     const label = 'T1 会员互转';
     const payee = members.payee!; // beforeEach 已检查
     const blocked = (reason: string) => testInfo.annotations.push({ type: 'S5 BLOCKED', description: reason });
@@ -723,6 +755,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       if (dryRun) {
         await checkpointShot(page, testInfo, `DRY ${label}`);
         testInfo.annotations.push({ type: 'DRY 互转', description: `前置满足，已到支付密码弹层、金额 ${TRANSFER_AMOUNT}，未输密码、未提交` });
+        done('S5', '');
         return;
       }
       const submittedAt = Date.now();
@@ -740,6 +773,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
       transferOrders.push(order);
       testInfo.annotations.push({ type: '互转订单', description: `${label}=${order.orderId}，状态「${order.status}」` });
       await checkpointShot(page, testInfo, `CP5 ${label}`);
+      done('S5', numbers([order]));
       const after = await readWallets(page);
       testInfo.annotations.push(
         { type: '互转后余额', description: `中心钱包 ${before.center.toFixed(2)} → ${after.center.toFixed(2)}，锁定钱包 ${before.locked.toFixed(2)} → ${after.locked.toFixed(2)}` },
@@ -748,7 +782,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
     } catch (e) {
       // 不重试（重试可能重复提交互转）
       const blocker = await describeBlocker(page, e);
-      fail(`${label}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}`);
+      fail(`${label}：${errorLine(e)}${blocker ? `｜${blocker}` : ''}`, e);
       await checkpointShot(page, testInfo, `FAIL ${label}`);
     }
   });
@@ -773,6 +807,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
         testInfo.annotations.push({ type: `后台 ${o.label}`, description: cells.join(' | ').slice(0, 300) });
       }
       await checkpointShot(admin, testInfo, 'CP6 后台互转信息');
+      done('S6', `后台查到 ${numbers(transferOrders)}`);
     });
   });
   await (adminPage as Page | null)?.context().close();
@@ -784,7 +819,10 @@ test('存取款', async ({ page, browser }, testInfo) => {
   const pops = popupLog(page).filter((e) => e.layer === 2);
   if (pops.length) testInfo.annotations.push({ type: '未登记弹窗（请登记到 _lib/popups.ts）', description: pops.map((e) => `${e.name} → ${e.action}`).join('；') });
   // 给机器人转述：哪些没做、为什么
-  for (const a of testInfo.annotations) if (/BLOCKED|取款入口未显示|存款渠道不足/.test(a.type)) console.log(`[阻塞] ${a.type.replace(' BLOCKED', '')}：${a.description}`);
+  for (const a of [...testInfo.annotations]) if (/BLOCKED|取款入口未显示|存款渠道不足/.test(a.type)) {
+    console.log(`[阻塞] ${a.type.replace(' BLOCKED', '')}：${a.description}`);
+    if (!a.type.includes('BLOCKED')) reportProblem(testInfo, 'BLOCKED', `${a.type === '存款渠道不足' ? 'S1' : 'S2'} ${a.description}`);
+  }
   console.log(`[汇总] 已提交：存款 ${depositOrders.length} 笔，取款 ${withdrawOrders.length} 笔，互转 ${transferOrders.length} 笔`);
   expect(failures, '失败的笔').toEqual([]);
 });

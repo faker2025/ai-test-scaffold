@@ -100,8 +100,8 @@ description: 按场景库 scenarios/ 中的场景定义执行整条业务链路�
 1. 运行（AI 只看结果，不读取变量值）：
    `python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/<场景名>" --project=<pc|h5>`
 2. 依赖未安装时提示测试人员运行 `npm install`，不要自行改用其他方式
-3. 全部通过 → 记录结果即可
-4. 失败 → 读失败的 `test.step` 名和报错，确定失败段；再用步骤 2A 从该段起由 AI 执行一遍，区分：
+3. 脚本结束时输出 `[最终报告]`，内容是环境、账号、时间、每步预期和实际、本轮截图、结论和待处理事项。报告和截图存在 `.playwright-mcp/reports/<场景名>-<时间>/`，每轮一个目录，不会被下一轮清掉。**原样交付这份报告**
+4. 由 `/qa` 发起时到此为止，不改脚本，也不改用 AI 重做。测试人员在本机排查失败时 → 读失败的 `test.step` 名和报错，确定失败段；再用步骤 2A 从该段起由 AI 执行一遍，区分：
    - 页面改版（定位变了，但业务结果正确）→ 结论「脚本需更新」，不算缺陷，建议重录该段并用 `scenario-recording` 更新
    - 业务结果与检查点不符 → 按失败处理（步骤 3）
 5. 失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`，结果文本中的密钥值已由 `_lib/redact-reporter.ts` 替换为 `<secret 变量名>`，可以读取分析；引用路径即可，不复制含个人信息的内容

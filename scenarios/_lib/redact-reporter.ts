@@ -7,6 +7,13 @@ import type { FullConfig, Reporter, Suite } from '@playwright/test/reporter';
 const SECRET_VAR = /PASSWORD|PASSWD|PWD|SECRET|TOKEN|API_?KEY|COOKIE/i;
 const TEXT_FILE = /\.(md|txt|json|log|html)$/i;
 
+const secrets = () => Object.entries(process.env)
+  .filter(([k, v]) => k.startsWith('TESTENV_') && SECRET_VAR.test(k) && v && v.length >= 4)
+  .sort((a, b) => b[1]!.length - a[1]!.length);
+
+/** 把文字里出现的密钥值换成 <secret 变量名> */
+export const redact = (text: string) => secrets().reduce((t, [name, value]) => t.split(value!).join(`<secret ${name}>`), text);
+
 function walk(dir: string, out: string[]): void {
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
@@ -24,24 +31,15 @@ export default class RedactReporter implements Reporter {
   }
 
   async onEnd(): Promise<void> {
-    const secrets = Object.entries(process.env)
-      .filter(([k, v]) => k.startsWith('TESTENV_') && SECRET_VAR.test(k) && v && v.length >= 4)
-      .sort((a, b) => b[1]!.length - a[1]!.length);
-    if (secrets.length === 0) return;
+    if (secrets().length === 0) return;
     let count = 0;
     const files: string[] = [];
     for (const d of this.dirs) walk(d, files);
     for (const f of files) {
-      let text = fs.readFileSync(f, 'utf-8');
-      let changed = false;
-      for (const [name, value] of secrets) {
-        if (text.includes(value!)) {
-          text = text.split(value!).join(`<secret ${name}>`);
-          changed = true;
-        }
-      }
-      if (changed) {
-        fs.writeFileSync(f, text, 'utf-8');
+      const text = fs.readFileSync(f, 'utf-8');
+      const clean = redact(text);
+      if (clean !== text) {
+        fs.writeFileSync(f, clean, 'utf-8');
         count++;
       }
     }

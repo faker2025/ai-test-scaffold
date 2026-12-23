@@ -5,6 +5,7 @@ import path from 'node:path';
 import { openBrowser } from '../_lib/browser';
 import { loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
+import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
 import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, visitName, type Bet, type Check, type Visit } from './ai';
@@ -63,6 +64,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
   const bridge = new Bridge(env('SCENARIO_VENUE_BRIDGE'));
   const evidence = new Evidence(info, { mode: 'new', run } as Plan);
   const visits: Visit[] = [], notes: string[] = [];
+  const started = localTime();
   const checks = new Map<Visit, Check | string>();
   let release: (() => void) | undefined, mobile: Browser | undefined, pc: Browser | undefined;
   let ok = false;
@@ -221,12 +223,16 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
     await mobile?.close().catch(() => {});
     await pc?.close().catch(() => {});
     release?.();
-    const result = finalReport('娱乐场馆 AI 随机试玩，环境 ' + process.env.TESTENV_NAME + (real ? '（生产，测试资金）' : '') + '，轮次 ' + run, count, visits, checks, notes);
+    const { commit, changed } = scaffoldVersion();
+    if (changed) notes.push(changed + '，本次结果不能用来验收');
+    const result = finalReport(['娱乐场馆 AI 随机试玩，环境 ' + envLabel() + (real ? '（生产，测试资金）' : '') + '，轮次 ' + run,
+      '账号：' + (process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME ?? '未配置') + '，开始时间：' + started + '，脚手架版本：' + commit,
+      '预期：每个场馆投注 ' + count + ' 笔，前台受理，后台查到对应注单，余额收回'].join('\n'), count, visits, checks, notes);
     ok = result.ok;
     const file = info.outputPath('执行记录.md');
     writeFileSync(file, '# 娱乐场馆 AI 随机试玩 ' + run + '\n\n' + result.text + '\n\n## 过程\n\n| 时间 | 段 | 结果 | 说明 |\n|---|---|---|---|\n' +
       evidence.lines.join('\n') + '\n\n## 截图\n\n' + evidence.pictures.map(p => '- [' + p + '](./' + p + ')').join('\n') + '\n');
-    const full = '[最终报告]\n' + result.text + '\n记录：' + file;
+    const full = '[最终报告]\n' + result.text + '\n记录：' + file + (evidence.pictures.length ? '\n本轮截图在同一目录：' + evidence.pictures.join('、') : '');
     console.log(full);
     await bridge.say('done', full);
     bridge.close();

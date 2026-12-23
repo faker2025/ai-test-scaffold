@@ -84,16 +84,35 @@ class SaveAccountTest(unittest.TestCase):
     def test_production_only_opens_for_the_ai_spec(self):
         (self.dir / "ai.spec.ts").write_text("", encoding="utf-8")
         (self.dir / "echo.py").write_text("import os; print('flag', os.environ.get('TESTENV_PRODUCTION'))", encoding="utf-8")
-        run = lambda *a, env="prod": self.tool("run", sys.executable, "echo.py", *a, name="base.toml", env=env)
+        run = lambda *a, env="prod": self.tool("run", sys.executable, "echo.py", *a, env=env)
         self.assertIn("flag None", run(env="uat")[1])
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):
             self.assertEqual(run("ai.spec.ts")[0], 1)
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
             self.assertIn("flag true", run("ai.spec.ts")[1])
             self.assertEqual(run("scenario.spec.ts")[0], 1)
-            self.assertEqual(self.tool("show", name="base.toml", env="prod")[0], 0)
-            self.assertEqual(self.tool("playwright-secrets", name="base.toml", env="prod")[0], 1)
+            self.assertEqual(self.tool("show", env="prod")[0], 0)
+            self.assertEqual(self.tool("playwright-secrets", env="prod")[0], 1)
             self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="prod")[0], 1)
+
+    def test_template_is_never_read_as_personal_file(self):
+        self.assertIn("回读确认", self.tool("save-account", "admin", data=OWEN)[1])
+        with patch.dict(os.environ, {"AI_TEST_ACCOUNTS_DIR": str(self.dir)}):
+            for cmd in (["check-accounts", "注册到完善个人资料"], ["show"], ["run", sys.executable, "-V"]):
+                for name in ("base.toml", None):
+                    with self.subTest(cmd=cmd, name=name):
+                        env = {**os.environ, "AI_TEST_ENV": "uat", "PYTHONUTF8": "1",
+                               "AI_TEST_ENV_FILE": str(self.dir / name) if name else ""}
+                        done = subprocess.run([sys.executable, str(TOOL), *cmd], cwd=self.dir, capture_output=True, env=env)
+                        self.assertEqual(done.returncode, 1)
+                        self.assertIn("没有读到发起人自己的账号文件", done.stdout.decode())
+                        self.assertNotIn("缺少：", done.stdout.decode())
+            self.assertIn("[OK] UAT", self.tool("check-accounts", "注册到完善个人资料")[1])
+
+    def test_first_run_copies_template(self):
+        self.assertEqual(self.tool("run", sys.executable, "-V")[0], 0)  # 只注册的人还没存过账号
+        self.assertEqual((self.dir / "owen.toml").read_text(encoding="utf-8"), BASE)
+        self.assertIn("不存在", self.tool("run", sys.executable, "-V", name="none/x.toml")[1])
 
     def test_token_is_optional(self):
         plain = {"username": "mock_sit", "password": "x"}

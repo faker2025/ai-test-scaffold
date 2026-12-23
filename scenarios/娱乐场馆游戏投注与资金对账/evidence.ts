@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import type { Frame, Locator, Page, TestInfo } from '@playwright/test';
+import { reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
 import { describe, localTime, UnresolvedRound, type Plan } from './run';
 
@@ -58,13 +59,38 @@ export class Evidence {
   private warnings: string[] = [];
   constructor(private info: TestInfo, private plan: Plan) {}
 
+  /** 登记最终报告的步骤：登录，再加每个场馆一行。查单要读到原轮次才知道有哪些场馆 */
+  planned(only: readonly Venue[]) {
+    const { mode, run, count } = this.plan, dry = mode === 'preview';
+    const skip = dry ? { status: 'SKIP' as const, actual: '离线预演，没有访问网站' } : {};
+    reportMeta(this.info, {
+      mode: { preview: '离线预演', review: '复核，不提交', date: '按日期查单', check: '查单', new: this.plan.prepare ? '定位检查，会转账不投注' : '新轮次' }[mode], run,
+      account: process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME,
+      next: '不要补投，发送 /qa 查单 娱乐场馆游戏投注与资金对账 ' + (run || '<轮次>'),
+    });
+    reportRow(this.info, { id: 'S1', name: '登录与准备', expected: mode === 'new' || mode === 'review' ? '会员和后台都登录成功' : '后台登录成功', ...skip });
+    for (const venue of only) reportRow(this.info, {
+      id: venue, name: '投注和对账', match: venue,
+      expected: mode === 'new' && !this.plan.prepare ? count + ' 笔都受理，后台查到注单，金额一致，余额收回且钱包对得上' : '只检查，不投注，后台能查到对应记录', ...skip,
+    });
+  }
+
+  passed(id: string, actual: string) {
+    reportRow(this.info, { id, status: 'PASS', actual });
+  }
+
   log(stage: string, status: 'PASS' | 'WARN' | 'BLOCKED' | 'SKIP' | '观察', note: string) {
     const entry = [localTime(), stage, status, note].join(' | ');
     this.lines.push('| ' + entry + ' |');
-    if (status === 'BLOCKED') this.errors.push(entry);
+    if (status === 'BLOCKED') {
+      this.errors.push(entry);
+      reportProblem(this.info, '未确认', stage + '：' + note);
+    }
     if (status === 'WARN') {
       this.warnings.push(stage + ' ' + note);
       this.info.annotations.push({ type: 'WARN', description: stage + ' ' + note });
+      // 钱包对不上的不能算通过，其他告警只写出来
+      reportProblem(this.info, /钱包有差异/.test(note) ? '未确认' : '告警', stage + '：' + note);
     }
     console.log(entry);
   }

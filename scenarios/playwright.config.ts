@@ -11,11 +11,12 @@ export default defineConfig({
   retries: 0,
   timeout: 5 * 60 * 1000,
   // redact-reporter：结束后把结果文本里的密钥值替换为 <secret 变量名>。
-  // 需要机器可读结果时设 SCENARIO_JSON=<文件>，不要用命令行 --reporter（会覆盖掉 redact-reporter，失败快照里留下明文密码）
+  // 需要机器可读结果时设 SCENARIO_JSON=<文件>，不要用命令行 --reporter（会覆盖掉 redact-reporter 和最终报告，失败快照里留下明文密码）
   reporter: [
     ['list'],
     ...(process.env.SCENARIO_JSON ? [['json', { outputFile: process.env.SCENARIO_JSON }] as const] : []),
     ['./_lib/redact-reporter.ts'],
+    ['./_lib/final-report.ts'],
   ],
   use: {
     channel: 'chrome',

@@ -29,6 +29,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
   const front = write || plan.mode === 'review';
   test.setTimeout((write ? 110 : 45) * 60_000);
   const evidence = new Evidence(info, plan);
+  evidence.planned(plan.only);
   let journal: Journal | undefined;
   let recheck = false;
   let candidate: Attempt | undefined;
@@ -51,6 +52,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       if (journal) {
         if (plan.resolution) candidate = journal.candidate(plan.resolution);
         plan.only = journal.header.only;
+        evidence.planned(plan.only);
         requireSafe(plan.only.every(v => env('TESTENV_VENUES').split(',').map(n => n.trim()).includes(v)), '原场馆不在环境配置范围内');
       }
       recheck = plan.mode === 'check' && !!journal?.outstanding.length && !plan.walletReviewed && !plan.resolution;
@@ -67,6 +69,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       expect(await isAdminLoggedIn(admin)).toBe(true);
       expect(h5?.context()).not.toBe(admin.context());
       evidence.log('S1', 'PASS', h5 ? '双端登录完成，会员已核实，后台原窗口只读' : '仅登录后台，前台未打开');
+      evidence.passed('S1', h5 ? '与预期一致' : '后台登录成功，本次不用登录会员');
     });
     if (dry) {
       for (const s of ['S2 开关与基线', 'S3 转入', 'S4 受理与扣款', 'S5 离场对账', 'S6 后台核单']) {
@@ -242,6 +245,8 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
             evidence.log('S5 ' + job.venue + ' 钱包', status, note);
           }
           evidence.log('CP6-1 ' + job.venue, 'PASS', '场馆、投注日和会员均已核对');
+          const list = journal?.attempts.filter(a => a.venue === job.venue) ?? [];
+          evidence.passed(job.venue, list.length ? '投注 ' + list.map(a => a.amount + ' 元' + (a.ticket ? '（注单尾号 ' + a.ticket + '）' : '')).join('、') + '，后台已核对' : '没有投注，后台查询正常');
         } catch (e) {
           await evidence.failed(admin, '6', job.venue, true);
           evidence.log('S6 ' + job.venue, 'BLOCKED', safeReason(e));

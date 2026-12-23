@@ -50,6 +50,7 @@ except ModuleNotFoundError:  # pragma: no cover
 
 ENV_FILE_VAR = "AI_TEST_ENV_FILE"
 ENV_NAME_VAR = "AI_TEST_ENV"
+ACCOUNTS_DIR_VAR = "AI_TEST_ACCOUNTS_DIR"
 PRODUCTION_VAR = "AI_TEST_PRODUCTION"
 PRODUCTION_SPEC = "ai.spec.ts"  # 唯一允许在生产运行的脚本
 SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api_?key|cookie", re.IGNORECASE)
@@ -60,10 +61,22 @@ class TestEnvError(Exception):
     pass
 
 
-def find_file() -> Path | None:
+def personal_file() -> Path | None:
+    """AI_TEST_ENV_FILE 指定的账号文件。团队机器上必须是发起人自己的文件，读成公共模板会误报「缺少账号」。"""
     explicit = os.environ.get(ENV_FILE_VAR, "").strip()
-    if explicit:
-        p = Path(explicit).expanduser()
+    team = os.environ.get(ACCOUNTS_DIR_VAR, "").strip()
+    if (team and not explicit) or Path(explicit).name == "base.toml":
+        raise TestEnvError(f"没有读到发起人自己的账号文件{'（现在指向公共模板 base.toml）' if explicit else ''}，还不能判断账号有没有存。"
+                           f"请设置 {ENV_FILE_VAR}={team or '<账号目录>'}/<发起人的 Slack 用户 ID>.toml 后重新运行，不要让发起人重新存账号")
+    return Path(explicit).expanduser() if explicit else None
+
+
+def find_file() -> Path | None:
+    p = personal_file()
+    if p:
+        template = p.with_name("base.toml")
+        if not p.is_file() and template.is_file():
+            shutil.copyfile(template, p)  # 第一次使用、还没存过账号，如只注册
         if not p.is_file():
             raise TestEnvError(f"{ENV_FILE_VAR} 指向的文件不存在：{p}")
         return p
@@ -491,8 +504,7 @@ def set_account(text: str, env_name: str, role: str, fields: dict[str, str]) -> 
 
 def account_source() -> tuple[Path, Path]:
     """(个人账号文件, 实际读取的文件)。个人文件还没有时读同目录 base.toml。"""
-    explicit = os.environ.get(ENV_FILE_VAR, "").strip()
-    path = Path(explicit).expanduser() if explicit else Path.cwd() / "test-env.toml"
+    path = personal_file() or Path.cwd() / "test-env.toml"
     source = path if path.is_file() else path.with_name("base.toml")
     if not source.is_file():
         raise TestEnvError(f"{path.name} 不存在，同目录也没有 base.toml 可复制")
@@ -526,7 +538,8 @@ def cmd_check_accounts(args: list[str]) -> int:
         print("[FAIL] 用法：python scripts/test-env.py check-accounts <场景名>，场景名为 " + "、".join(SCENARIO_ACCOUNTS))
         return 2
     scenario = args[0]
-    name, env = load_env(account_source()[1])
+    path, source = account_source()
+    name, env = load_env(source)
     label = {"uat": "UAT", "test": "SIT"}.get(name, name)
     accounts = {k: v for k, v in (env.get("accounts") or {}).items() if isinstance(v, dict)}
     payer = os.environ.get("SCENARIO_PAYER") if scenario == "存取款" else None
@@ -574,7 +587,7 @@ def cmd_check_accounts(args: list[str]) -> int:
     if not problems:
         print(f"[OK] {label} {scenario} 的账号已配齐：" + ("，".join(f"{t} {u}" for t, u in found) or "注册新会员，不需要账号"))
     else:
-        print(f"[FAIL] {label} 还没有配齐「{scenario}」的账号，未执行。\n\n缺少：")
+        print(f"[FAIL] {label} 还没有配齐「{scenario}」的账号，未执行。\n检查的文件：{path.name}{'' if source == path else '，还没有这个文件，说明没存过账号'}\n\n缺少：")
         print("\n".join(f"- {p}" for p in problems))
         print("\n配置方法：私聊机器人，逐条发送下面的消息，把 <…> 换成真实内容：")
         print("\n".join(f"- {t}：{c}" for t, c in commands))
@@ -626,8 +639,6 @@ def cmd_save_account(args: list[str]) -> int:
         raise TestEnvError("totp_secret 不是有效的 Base32 密钥或 otpauth 链接（只含字母 A-Z 和数字 2-7，不是 6 位动态码）") from None
 
     path, source = account_source()
-    if path.name == "base.toml":
-        raise TestEnvError("base.toml 是团队公共模板，不能存个人账号")
     env_name, _env = load_env(source)  # 同时拒绝生产环境
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
@@ -640,7 +651,11 @@ def cmd_save_account(args: list[str]) -> int:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-    print(f"[OK] 已保存到 {path.name}：环境 {env_name}，账号键 {role}，字段 {'、'.join(k for k in ACCOUNT_FIELDS if k in fields)}（不显示值）")
+    # 从文件重新读一遍，确认下次执行一定读得到
+    again = (load_env(path)[1].get("accounts") or {}).get(role, {})
+    if any(again.get(k) != v for k, v in fields.items()):
+        raise TestEnvError(f"写入 {path.name} 后回读不一致，请重新存一次")
+    print(f"[OK] 已保存并回读确认，文件 {path.name}：环境 {env_name}，账号键 {role}，字段 {'、'.join(k for k in ACCOUNT_FIELDS if k in fields)}（不显示值）")
     return 0
 
 
