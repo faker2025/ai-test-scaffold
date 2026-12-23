@@ -20,11 +20,13 @@ test('S5 点击超时：前面通过的保留，S5 未确认，后面未执行�
   const info = nine();
   pass(info, 1, 2, 3, 4);
   reportRow(info, { id: 'S5', status: failLevel(Error('locator.click: Timeout 15000ms exceeded.')), actual: 'S5：点「添加本人银行卡」超时' });
-  const { result, text } = buildReport(run(info, { errors: ['失败的段'], shots: ['01-CP1-2 我的页.png', '02-FAIL S5.png'] }));
+  const { result, text, html } = buildReport(run(info, { errors: ['失败的段'], shots: ['01-CP1-2 我的页.png', '02-FAIL S5.png'] }));
   expect(result).toBe('部分完成');
-  for (const part of ['共 9 步：PASS 4，未确认 1，未执行 4', '账号：automock1', '10:00:00 至 10:06:11（6 分 11 秒', '⚠️ S5', '截图：02-FAIL S5.png', '⏸️ S9', '下一步：发送 /qa 补绑 SIT automock1']) expect(text).toContain(part);
+  for (const part of ['⚠️ 注册到完善个人资料：部分完成', '共 9 步：PASS 4，未确认 1，未执行 4', '账号：automock1', '10:00:00 至 10:06:11', '耗时：6 分 11 秒', '✅ S1 第 1 步\n✅ S2', '⚠️ S5', '⏸️ S9', '下一步：发送 /qa 补绑 SIT automock1']) expect(text).toContain(part);
   expect(text).not.toContain('失败的段');
-  expect(text).not.toContain('其他截图');
+  const page = html(shot => 'img:' + shot);
+  expect(page).toMatch(/S5 第 5 步[\s\S]*src="img:02-FAIL S5\.png"[\s\S]*S6 第 6 步/);
+  expect(page).not.toContain('其他截图');
 });
 
 test('全部通过才是 PASS，脚本改过就只能待复核', () => {
@@ -47,10 +49,10 @@ test('软断言、阻塞和笔号归到对应步骤，检查点不符盖过通�
   info.annotations.push({ type: 'S5 BLOCKED', description: '余额不足' });
   const { result, text } = buildReport(run(info, { errors: ['CP3-3 D1 金额', '别的错误'], shots: ['01-FAIL D2 支付宝.png'] }));
   expect(result).toBe('FAIL');
-  expect(text).toMatch(/⚠️ S1 存款：未确认[\s\S]*2 笔\s+D2 支付宝\/x：超时\s+截图：01-FAIL D2/);
+  expect(text).toMatch(/⚠️ S1 存款：未确认[\s\S]*2 笔\s+D2 支付宝\/x：超时\s+说明：自动化没做完/);
   expect(text).toMatch(/❌ S3[\s\S]*CP3-3 D1 金额/);
   expect(text).toMatch(/⛔ S5[\s\S]*余额不足/);
-  expect(text).toMatch(/其他问题\n- 别的错误/);
+  expect(text).toMatch(/其他问题\n• 别的错误/);
 });
 
 test('只告警不影响结论，预演不算通过，没开始和做到一半超时都写清楚', () => {
@@ -64,11 +66,11 @@ test('只告警不影响结论，预演不算通过，没开始和做到一半�
   expect(buildReport(run(dry, { passed: true })).result).toBe('仅预演，未执行');
   const none = buildReport(run(fake(), { errors: ['缺少环境变量 TESTENV_H5_URL'] }));
   expect(none.result).toBe('BLOCKED');
-  expect(none.text).toContain('- 缺少环境变量 TESTENV_H5_URL');
+  expect(none.text).toContain('• 缺少环境变量 TESTENV_H5_URL');
   const cut = nine();
   pass(cut, 1);
   const { text } = buildReport(run(cut, { cut: '脚本超时', steps: [{ title: 'S1 注册', duration: 9000 }, { title: 'S2 姓名', duration: -1 }] }));
-  expect(text).toMatch(/S1 第 1 步：PASS（9 秒）[\s\S]*⚠️ S2[\s\S]*做到一半就停了（脚本超时）[\s\S]*⏸️ S3/);
+  expect(text).toMatch(/S1 第 1 步（9 秒）[\s\S]*⚠️ S2[\s\S]*做到一半就停了（脚本超时）[\s\S]*⏸️ S3/);
 });
 
 test('报告写进单独目录，不带密码和自动失败截图', ({}, info) => {
@@ -80,7 +82,7 @@ test('报告写进单独目录，不带密码和自动失败截图', ({}, info) 
   console.log = (s: string) => void printed.push(s);
   try {
     const png = { contentType: 'image/png', body: Buffer.from('x') };
-    const result = { status: 'failed', startTime: new Date(), duration: 1000, annotations: data.annotations, steps: [], errors: [{ message: 'Error: \x1b[31m输入 mock-secret-1 失败\x1b[39m\n更多' }],
+    const result = { status: 'failed', startTime: new Date(), duration: 1000, annotations: data.annotations, steps: [], errors: [{ message: 'Error: \x1b[31m输入 mock-secret-1 <b>失败\x1b[39m\n更多' }],
       attachments: [{ ...png, name: 'CP5-2 银行卡' }, { ...png, name: 'screenshot' }] };
     const spec = (file: string) => ({ location: { file } });
     const reporter = new FinalReporter({ dir });
@@ -94,9 +96,12 @@ test('报告写进单独目录，不带密码和自动失败截图', ({}, info) 
   }
   const [one] = readdirSync(dir);
   expect(one).toMatch(/^存取款-\d{8}-\d{6}$/);
-  expect(readdirSync(`${dir}/${one}`).sort()).toEqual(['01-CP5-2 银行卡.png', '最终报告.md']);
-  for (const text of [printed.join('\n'), readFileSync(`${dir}/${one}/最终报告.md`, 'utf8')]) {
-    expect(text).toContain('输入 <secret TESTENV_ACCOUNTS_X_PASSWORD> 失败');
+  expect(readdirSync(`${dir}/${one}`).sort()).toEqual(['01-CP5-2 银行卡.png', '最终报告-存取款.html', '最终报告.txt']);
+  const page = readFileSync(`${dir}/${one}/最终报告-存取款.html`, 'utf8');
+  expect(page).toContain('&lt;b&gt;失败');
+  expect(page).toContain(`src="data:image/png;base64,${Buffer.from('x').toString('base64')}"`);
+  for (const text of [printed.join('\n'), readFileSync(`${dir}/${one}/最终报告.txt`, 'utf8'), page.replace(/&lt;/g, '<').replace(/&gt;/g, '>')]) {
+    expect(text).toContain('输入 <secret TESTENV_ACCOUNTS_X_PASSWORD> <b>失败');
     expect(text).not.toMatch(/mock-secret-1|\x1b/);
   }
   expect(printed.join('\n')).toContain('[最终报告]');

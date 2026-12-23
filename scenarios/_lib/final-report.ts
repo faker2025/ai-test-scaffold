@@ -51,7 +51,16 @@ export type RunData = {
 const icon: Record<Status, string> = { PASS: '✅', FAIL: '❌', 未确认: '⚠️', BLOCKED: '⛔', SKIP: '➖', 未执行: '⏸️' };
 const severity: Status[] = ['FAIL', '未确认', 'BLOCKED'];
 
-export function buildReport(d: RunData): { result: string; text: string } {
+const advice: Partial<Record<Status, string>> = {
+  FAIL: '检查点不符，请对照截图确认是业务问题还是页面改版',
+  未确认: '自动化没做完，不算通过，也不代表业务有问题',
+  BLOCKED: '前置条件没满足，处理后再测',
+};
+const clean = (text: string) => redact(text.replace(/\x1b\[[\d;]*m/g, ''));
+const esc = (text: string) => clean(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** text 发到聊天里，通过的步骤只占一行；html 是带截图的完整报告，image 按截图名给出图片地址 */
+export function buildReport(d: RunData): { result: string; text: string; html: (image: (shot: string) => string) => string } {
   const meta: Meta = {};
   const rows = new Map<string, Row>();
   const problems: (Problem & { id?: string })[] = [];
@@ -79,7 +88,7 @@ export function buildReport(d: RunData): { result: string; text: string } {
     const status = severity.find(s => s === row.status || s === worst) ?? row.status ?? (steps.length ? '未确认' : '未执行');
     const actual = [row.actual, ...mine.map(p => p.text)].filter(Boolean);
     if (!actual.length) actual.push(status === '未确认' ? `做到一半就停了${d.cut ? `（${d.cut}）` : ''}` : status === '未执行' ? '前面停下了，没有做' : '无');
-    return { ...row, status, actual: [...new Set(actual)].join('\n        '), shots, time: steps.reduce((sum, s) => sum + Math.max(0, s.duration), 0) };
+    return { ...row, status, actual: [...new Set(actual)].join('\n'), shots, time: steps.reduce((sum, s) => sum + Math.max(0, s.duration), 0) };
   });
   const others = [...new Set(problems.filter(p => !used.has(p)).map(p => p.text))];
   if (d.cut && !others.length) others.push(d.cut);
@@ -91,26 +100,50 @@ export function buildReport(d: RunData): { result: string; text: string } {
   const tally = (Object.keys(icon) as Status[]).filter(count).map(s => `${s} ${count(s)}`).join('，');
   const todo = list.filter(r => !['PASS', 'SKIP'].includes(r.status));
   const rest = d.shots.filter(s => !used.has(s));
+  const mark = result === 'PASS' ? '✅' : result === 'FAIL' ? '❌' : result === 'BLOCKED' ? '⛔' : count('SKIP') === list.length && list.length ? '➖' : '⚠️';
+  const facts = [`环境：${d.env || '未知'}`, `模式：${meta.mode ?? '未知'}`, `账号：${meta.account ?? '无'}`, ...(meta.run ? [`轮次：${meta.run}`] : []), `耗时：${span(d.duration)}`];
+  const when = `${at(d.started)} 至 ${at(d.started + d.duration).slice(11)}（上海时间）`;
+  const version = `脚手架版本 ${d.version.commit}，${d.version.changed ? `⚠️ ${d.version.changed}，本次结果不能用来验收` : '脚本没有改动'}`;
+  const next = meta.next && todo.length + others.length ? meta.next : '';
+  const indent = (text: string) => text.replace(/\n/g, '\n　　');
   const text = [
-    `测试报告：${d.title}`,
-    `结论：${result}${list.length ? `（共 ${list.length} 步：${tally}）` : '，没有开始执行'}`,
-    `环境：${d.env || '未知'} ｜ 模式：${meta.mode ?? '未知'} ｜ 账号：${meta.account ?? '无'}${meta.run ? ` ｜ 轮次：${meta.run}` : ''}`,
-    `时间：${at(d.started)} 至 ${at(d.started + d.duration).slice(11)}（${span(d.duration)}，上海时间）`,
-    `脚手架版本：${d.version.commit}，${d.version.changed ? `⚠️ ${d.version.changed}。本次结果不能用来验收` : '脚本没有改动'}`,
-    ...(list.length ? ['', '步骤明细'] : []),
-    ...list.flatMap(r => [
-      `${icon[r.status]} ${r.id} ${r.name}：${r.status}${r.time ? `（${span(r.time)}）` : ''}`,
-      `  预期：${r.expected}`, `  实际：${r.actual}`, ...(r.shots.length ? [`  截图：${r.shots.join('、')}`] : []),
-    ]),
-    ...(others.length ? ['', '其他问题', ...others.map(t => `- ${t}`)] : []),
-    ...(rest.length ? ['', `其他截图：${rest.join('、')}`] : []),
-    '', '待处理',
-    ...(todo.length ? todo.map(r => `- ${r.id} ${r.name}：${r.status === 'FAIL' ? '检查点不符，请对照截图确认是业务问题还是页面改版'
-      : r.status === '未确认' ? '自动化没做完，不能判定业务有问题，也不能算通过' : r.status === 'BLOCKED' ? '前置条件没满足，处理后再测' : '还没测'}`)
-      : [others.length || !d.passed ? '- 先处理上面的问题' : '- 无']),
-    ...(meta.next && todo.length + others.length ? ['', `下一步：${meta.next}`] : []),
+    `${mark} ${d.title}：${result}`, list.length ? `共 ${list.length} 步：${tally}` : '没有开始执行', facts.join(' ｜ '),
+    ...(list.length ? [''] : []),
+    ...list.flatMap(r => {
+      const head = `${icon[r.status]} ${r.id} ${r.name}${r.status === 'PASS' ? '' : `：${r.status}`}${r.time >= 1000 ? `（${span(r.time)}）` : ''}`;
+      if (r.status === '未执行' || r.status === 'SKIP') return [head];
+      // 通过的只补有用的内容，如订单号、注单号
+      if (r.status === 'PASS') return r.actual === '与预期一致' ? [head] : [head, `　　${indent(r.actual)}`];
+      return [head, `　　预期：${r.expected}`, `　　实际：${indent(r.actual)}`, `　　说明：${advice[r.status]}`];
+    }),
+    ...(others.length ? ['', '其他问题', ...others.map(t => `• ${t}`)] : []),
+    ...(next ? ['', `👉 下一步：${next}`] : []),
+    '', when, version,
   ].join('\n');
-  return { result, text: redact(text.replace(/\x1b\[[\d;]*m/g, '')) };
+
+  const html = (image: (shot: string) => string) => {
+    const pictures = (shots: string[]) => shots.map(s => `<figure><img src="${image(s)}" alt="${esc(s)}" onclick="this.classList.toggle('big')"><figcaption>${esc(s.replace(/\.png$/, ''))}</figcaption></figure>`).join('');
+    const tone = (s: string) => s === 'PASS' ? 'ok' : s === 'FAIL' ? 'bad' : s === 'SKIP' || s === '未执行' ? 'off' : 'warn';
+    return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(`${d.title} ${result}`)}</title>
+<style>
+body{font:15px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:#1f2933;background:#f4f6f8;margin:0;padding:24px}
+main{max-width:960px;margin:auto}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 8px}
+section{background:#fff;border:1px solid #dde3e9;border-radius:8px;padding:16px 20px;margin-bottom:12px}
+.top{border-left:6px solid}.step h3{font-size:16px;margin:0 0 8px;display:flex;gap:10px;align-items:center}.step time{margin-left:auto;color:#66737f;font-weight:400;font-size:13px}
+.tag{font-size:13px;padding:1px 10px;border-radius:99px;color:#fff}.ok{border-color:#1a7f4b}.bad{border-color:#c0322b}.warn{border-color:#a85d00}.off{border-color:#66737f}
+.tag.ok{background:#1a7f4b}.tag.bad{background:#c0322b}.tag.warn{background:#a85d00}.tag.off{background:#66737f}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0}dt{color:#66737f}dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.shots{display:flex;flex-wrap:wrap;gap:12px}figure{margin:12px 0 0;max-width:100%}img{height:220px;max-width:100%;object-fit:cover;object-position:top;border:1px solid #dde3e9;border-radius:6px;cursor:zoom-in}img.big{height:auto;cursor:zoom-out}figcaption{font-size:12px;color:#66737f}
+</style><main>
+<section class="top ${tone(result)}"><h1>${esc(d.title)} <span class="tag ${tone(result)}">${esc(result)}</span></h1><p>${list.length ? `共 ${list.length} 步：${tally}` : '没有开始执行'}</p>
+<dl>${[...facts, `时间：${when}`, `版本：${version}`, ...(next ? [`下一步：${next}`] : [])].map(f => { const i = f.indexOf('：'); return `<dt>${f.slice(0, i)}</dt><dd>${esc(f.slice(i + 1))}</dd>`; }).join('')}</dl></section>
+${others.length ? `<section class="top warn"><h2 style="margin-top:0">其他问题</h2>${others.map(t => `<p>${esc(t)}</p>`).join('')}</section>` : ''}
+${list.map(r => `<section class="step"><h3>${esc(`${r.id} ${r.name}`)} <span class="tag ${tone(r.status)}">${r.status}</span>${r.time >= 1000 ? `<time>${span(r.time)}</time>` : ''}</h3>
+<dl><dt>预期</dt><dd>${esc(r.expected)}</dd><dt>实际</dt><dd>${esc(r.actual)}</dd>${advice[r.status] ? `<dt>说明</dt><dd>${advice[r.status]}</dd>` : ''}</dl><div class="shots">${pictures(r.shots)}</div></section>`).join('\n')}
+${rest.length ? `<section><h2 style="margin-top:0">其他截图</h2><div class="shots">${pictures(rest)}</div></section>` : ''}
+</main></html>`;
+  };
+  return { result, text: clean(text), html };
 }
 
 export default class FinalReporter implements Reporter {
@@ -134,14 +167,17 @@ export default class FinalReporter implements Reporter {
         else if (a.path) fs.copyFileSync(a.path, path.join(dir, name));
         shots.push(name);
       }
-      const { text } = buildReport({
+      const { text, html } = buildReport({
         title, env: envLabel(), started, duration: result.duration, passed: result.status === 'passed',
         cut: result.status === 'timedOut' ? '脚本超时' : result.status === 'interrupted' ? '脚本被中断' : '',
         notes: result.annotations, steps: result.steps.map(s => ({ title: s.title, duration: s.duration })),
         errors: result.errors.map(e => firstLine(e.message)).filter(m => m && !/^Test timeout/.test(m)), shots, version: scaffoldVersion(),
       });
-      fs.writeFileSync(path.join(dir, '最终报告.md'), text.replace(/\n/g, '  \n') + '\n');
-      console.log(`\n[最终报告]\n${text}\n报告和截图目录：${dir}\n[报告结束]`);
+      // 图片直接放进网页，单独发这一个文件就能看
+      const page = path.join(dir, `最终报告-${title}.html`);
+      fs.writeFileSync(page, html(shot => `data:image/png;base64,${fs.readFileSync(path.join(dir, shot)).toString('base64')}`));
+      fs.writeFileSync(path.join(dir, '最终报告.txt'), text + '\n');
+      console.log(`\n[最终报告]\n${text}\n[报告结束]\n消息正文：${path.join(dir, '最终报告.txt')}\n要上传的完整报告（含截图）：${page}`);
     } catch (e) {
       console.log(`\n[最终报告] 没能生成：${firstLine(String(e))}。这次执行没有报告，不能算完成`);
     }

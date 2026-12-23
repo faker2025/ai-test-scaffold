@@ -155,7 +155,7 @@ python scripts/test-env.py run npx playwright test --config scenarios/playwright
 
 `test-env.py run` 把 `test-env.toml` 当前环境注入为 `TESTENV_*` 环境变量（不打印值），生产环境拒绝运行（AI 随机试玩除外）。失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`（不入库），其中的密钥值在运行结束时被替换为 `<secret 变量名>`。
 
-每次运行结束都会输出 `[最终报告]`，并把 `最终报告.md` 和本轮截图存进 `.playwright-mcp/reports/<场景名>-<时间>/`（不入库，不会被下一轮清掉）。AI 随机试玩的报告存在它自己的结果目录。报告由 `_lib/final-report.ts` 生成，新场景在开头用 `reportRow` 登记全部步骤和预期，每步做完再补结果。结论的含义：
+每次运行结束都会输出 `[最终报告]`，并把 `最终报告.txt`（发消息用）、`最终报告-<场景名>.html`（完整报告，截图已放在里面，可单独转发）和本轮截图存进 `.playwright-mcp/reports/<场景名>-<时间>/`（不入库，不会被下一轮清掉）。AI 随机试玩的报告存在它自己的结果目录。报告由 `_lib/final-report.ts` 生成，新场景在开头用 `reportRow` 登记全部步骤和预期，每步做完再补结果。结论的含义：
 
 | 结论 | 含义 |
 |------|------|

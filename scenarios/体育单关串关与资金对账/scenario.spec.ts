@@ -226,12 +226,12 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       await verifySports(admin!, member, orders, evidence, text => log('观察', text), text => {
         console.log(text);
         // 核不齐也把已经查到的注单号写进报告
-        reportRow(info, { id: 'S5', actual: progress = text.split('\n').slice(1, -1).join('\n        ') });
+        reportRow(info, { id: 'S5', actual: progress = text.split('\n').slice(1, -1).join('\n') });
       });
       if (ledger?.complete && !ledger.reviewed) {
         ledger.markVerified();
         log('PASS', 'CP5-1 查询条件及归属已核对，CP5-2 四张注单与四笔扣款均匹配');
-        reportRow(info, { id: 'S5', status: 'PASS', actual: '四张注单都已查到\n        ' + progress });
+        reportRow(info, { id: 'S5', status: 'PASS', actual: '四张注单都已查到\n' + progress });
       } else log('BLOCKED', '原流水不完整或已人工结案，仅列出订单匹配结果，不补投');
     });
   } catch (e) {
