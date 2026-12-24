@@ -84,6 +84,8 @@ export async function totpFromSecret(secret: string): Promise<string> {
 
 /** 检查点截图，附在测试结果里，文件名带段号和检查点号。 */
 export async function checkpointShot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  const body = await page.screenshot({ fullPage: true });
+  // 后台登录后先到会员列表，里面有别人的账号和密码摘要
+  const mask = name.startsWith('FAIL 后台') ? page.frames().map(f => f.locator('table')) : [];
+  const body = await page.screenshot({ fullPage: true, mask });
   await testInfo.attach(name, { body, contentType: 'image/png' });
 }

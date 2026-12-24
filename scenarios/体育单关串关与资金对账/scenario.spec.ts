@@ -67,7 +67,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       mask.push(f.getByText(/(?:\d{1,3}\.){3}\d{1,3}/), f.locator('input:not(#minCreateTime):not(#maxCreateTime), img[alt="验证码"]'));
       if (page === admin) mask.push(f.locator('header,.dl-header,.ant-layout-header'), f.getByText(/\d{8,}/));
       else mask.push(f.locator('body :not(:has(*))').filter({ hasText: /\d{8,}/ }));
-      if (label.startsWith('fail') && page === admin) mask.push(f.locator('.ant-table,.ant-dropdown'));
+      if (label.startsWith('fail') && page === admin) mask.push(f.locator('table,.ant-table,.ant-dropdown'));
     }
     const name = label + '-' + (images.length + 1) + '.png';
     const clip = page === admin ? { x: 0, y: 95, width: 1560, height: 1505 } : undefined;
@@ -202,6 +202,12 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
     stage = 'S5';
     await test.step('S5 后台按场馆、投注时间和会员复查', async () => {
       const orders = ledger?.orders ?? [];
+      if (create && !orders.length) {
+        log('SKIP', '本轮一张都没有投出，不用核单');
+        reportMeta(info, { next: '本轮没有产生注单。先处理上面的问题，再重新发起，不用查单' });
+        reportRow(info, { id: 'S5', status: '未执行' });
+        return;
+      }
       const evidence = (label: string, masks: Locator[]) => shot(admin!, 'cp-5-' + label, masks);
       requireSafe(review || orders.length, '原轮次无注单，未执行查单或人工结案');
       if (review || plan.reviewed) {

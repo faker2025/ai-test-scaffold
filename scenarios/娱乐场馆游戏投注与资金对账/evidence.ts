@@ -117,7 +117,7 @@ export class Evidence {
 
   async failed(page: Page, stage: string, venue: Venue, admin = false) {
     if (page.isClosed() || await page.locator('input[type=password]:visible,input#code:visible').count().catch(() => 1)) return;
-    const masks = admin ? page.frames().flatMap(f => [f.locator('.ant-table,.ant-select,input,.ant-dropdown')]) : [];
+    const masks = admin ? page.frames().flatMap(f => [f.locator('table,.ant-table,.ant-select,input,.ant-dropdown')]) : [];
     const taken = this.pictures.length;
     await this.shot(page, venue, admin)('fail-' + stage + '-1', masks).catch(() => {});
     if (admin) return;

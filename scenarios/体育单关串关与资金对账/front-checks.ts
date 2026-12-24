@@ -170,6 +170,15 @@ export async function checkFront(page: Page, root: string) {
   await wallet('4.00');
   await assert.rejects(openProvider(page, 'EB', 10, 0, 2500), /体育余额 4 元，不够投注 10 元/);
   await wallet('60.53');
+  // 当前场馆的自动转入没到账就切换时，另一家会停在 0，所以要先等到账
+  await page.getByRole('tab', { name: 'OP', exact: true }).click();
+  await wallet('0.00');
+  await page.evaluate(() => document.addEventListener('click', e => {
+    const top = document.querySelector<HTMLElement>('#wallet')!;
+    if ((e.target as HTMLElement).innerText === 'EB' && top.innerText === '0.00') setTimeout(() => { top.innerText = '0.00'; });
+  }, { capture: true, once: true }));
+  await wallet('60.53', 1500);
+  assert.equal(await openProvider(page, 'EB', 10, 0, 6000), 60.53);
   // 用新的独立流水证明在点击及写入待核之前就已拒绝超限、错误总本金和变价。
   const guard = SportsLedger.create(join(root, 'guard'), '20261216-02', 'mock-member');
   const before = await openProvider(page, 'OP', 10);

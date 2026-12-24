@@ -77,7 +77,16 @@ function choices(page: Page) {
 /** floor 为允许的最低余额。切换场馆后低于它时继续等待，到时仍偏低就返回实际值，由调用方停止 */
 export async function openProvider(page: Page, provider: Provider, amount: number, floor = 0, waitMs = 30_000) {
   const tab = providerTab(page, provider);
-  if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+  if (await tab.getAttribute('aria-selected') !== 'true') {
+    // 进体育页会先往当前场馆自动转入，没转完就切走，另一家的余额会停在 0。等不到也照常切换，由下面的余额检查把关
+    let prior = -1;
+    await expect.poll(async () => {
+      const value = await topBalance(page), steady = value >= amount && value === prior;
+      prior = value;
+      return steady;
+    }, { timeout: waitMs }).toBe(true).catch(() => {});
+    await tab.click();
+  }
   await expect(tab).toHaveAttribute('aria-selected', 'true');
   await early(page).click();
   const football = page.getByText('足球', { exact: true }).filter({ visible: true });
