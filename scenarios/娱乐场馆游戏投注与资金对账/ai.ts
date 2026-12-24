@@ -575,6 +575,13 @@ export function orderProgress(visits: readonly Visit[], checks: ReadonlyMap<Visi
   })].join('\n');
 }
 
+// 测完一个场馆报一次，写清投了什么、接着测哪个
+export function venueProgress(v: Visit, count: number, done: number, names: readonly string[]) {
+  return '[场馆进展] ' + done + '/' + names.length + ' ' + visitName(v) + '：' +
+    (v.bets.length ? v.bets.map(b => '「' + b.game + '」' + b.stake + ' 元').join('、') + '，' : '') + '投注 ' + v.bets.length + '/' + count + ' 笔' +
+    (v.problem ? '，问题：' + v.problem : '') + (v.returned === false ? '，余额未确认收回' : '') + '。接着测 ' + names[done];
+}
+
 export function finalReport(title: string, count: number, visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>,
     notes: readonly string[]) {
   const failed: Visit[] = [];

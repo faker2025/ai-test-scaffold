@@ -8,7 +8,7 @@ import { lockRun } from '../_lib/run-lock';
 import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
-import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, visitName, type Bet, type Check, type Visit } from './ai';
+import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visitName, type Bet, type Check, type Visit } from './ai';
 import { Evidence, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
@@ -101,11 +101,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       }
     } else {
       const chosen = chooseJobs();
+      const names = chosen.map(j => j.venue || j.kind + '（随机场馆）');
       const game = process.env.SCENARIO_VENUE_GAME || undefined;
       requireSafe(!game || chosen.length === 1 && chosen[0].venue, '指定游戏时要同时指定一个场馆');
       mkdirSync(root, { recursive: true });
       writeFileSync(ledger, JSON.stringify({ count }) + '\n', { flag: 'wx' });
-      evidence.log('AI 试玩', '观察', '本轮范围：' + chosen.map(j => j.venue || j.kind + '（随机场馆）').join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
+      evidence.log('AI 试玩', '观察', '本轮范围：' + names.join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
       mobile = await openBrowser({ channel: 'chrome', headless });
       const h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
         isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
@@ -115,6 +116,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         return false;
       });
       if (!await recover(chosen[0].wallet)) note('开始前没确认全部余额已收回');
+      await bridge.say('note', '[场馆进展] 已登录，共测 ' + names.length + ' 个场馆：' + names.join('、') + '。先测 ' + names[0]);
       for (const { kind, venue, wallet } of chosen) {
         const name = venue || kind!;
         const from = Date.now();
@@ -152,6 +154,8 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           if (rest.length) note('因 AI 没有回应，没测：' + rest.map(j => j.venue || j.kind).join('、'));
           break;
         }
+        // 最后一个场馆由下面的 [前台完成] 一起报
+        if (visits.length < chosen.length) await bridge.say('note', venueProgress(visit, count, visits.length, names));
       }
       // OP、EB 体育在平台「注单」页有单号，再认一遍，没看到成功提示的也能找回来。其他类型在平台只有已结算的汇总，没有单号
       for (const visit of visits.filter(v => /^(?:OP|EB)体育$/.test(registered(v) ?? '') && v.bets.length)) {

@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { betHistory, clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { privateText } from '../娱乐场馆游戏投注与资金对账/evidence';
-import { finalReport, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
+import { finalReport, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
 
@@ -396,6 +396,8 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
   expect(progress).toMatch(/✅ 已查到 OP体育「丙」10 元，.+，注单号 3/);
   expect(finalReport('t', 1, [{ ...other, bets: [{ ...other.bets[0], order: 'F9' }] }], new Map(), []).text).toContain('注单号 F9');
   expect(progress).toMatch(/⏳ 没查到 PP电子「乙」4 元[\s\S]*当天该场馆共 1 笔/);
+  expect(venueProgress({ ...visit, returned: false }, 2, 1, ['PP电子', 'OP彩票'])).toMatch(/^\[场馆进展\] 1\/2 PP电子：「乙」4 元、「乙」4 元，投注 2\/2 笔，余额未确认收回。接着测 OP彩票$/);
+  expect(venueProgress({ ...visit, bets: [], problem: '维护' }, 1, 1, ['PP电子', 'OP彩票'])).toContain('PP电子：投注 0/1 笔，问题：维护。接着测');
   expect(orderProgress([visit], new Map([[visit, good]]))).toBe(''); // 都查到了，直接出最终报告
   expect(finalReport('t', 1, [], new Map(), ['中途停止：登录失败']).text).toMatch(/未完成[\s\S]*登录失败/);
   const broken: Visit = { ...visit, bets: [], problem: '维护' };
