@@ -99,6 +99,8 @@ def start(args, parser):
     })
     if args.production:
         child["AI_TEST_PRODUCTION"] = args.env
+    elif child.pop("ADMIN_MANUAL_CAPTCHA", None):
+        print("测试环境的后台验证码由脚本自动识别，已忽略 ADMIN_MANUAL_CAPTCHA", flush=True)
     print(f"轮次 {run}", flush=True)
     cmd = [sys.executable, "scripts/test-env.py", "run", "node", "node_modules/@playwright/test/cli.js", "test",
            "--config", "scenarios/playwright.config.ts", SPEC, "--project=h5", "--workers=1", "--retries=0",
