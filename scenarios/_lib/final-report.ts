@@ -162,9 +162,11 @@ export default class FinalReporter implements Reporter {
       const dir = path.join(this.options.dir ?? path.resolve(__dirname, '../../.playwright-mcp/reports'), `${title}-${at(started).replace(/[-:]/g, '').replace(' ', '-')}`);
       fs.mkdirSync(dir, { recursive: true });
       const shots: string[] = [];
-      for (const a of result.attachments) {
+      for (const [i, a] of result.attachments.entries()) {
         // Playwright 自动截的失败图可能停在令牌密钥页，不放进报告
         if (a.contentType !== 'image/png' || a.name === 'screenshot') continue;
+        // 同名的只留最后一张，如每分钟一次的后台核单
+        if (result.attachments.slice(i + 1).some(b => b.name === a.name)) continue;
         const name = `${String(shots.length + 1).padStart(2, '0')}-${a.name.replace(/\.png$/, '').replace(/[\\/:*?"<>|\s]+/g, ' ')}.png`;
         if (a.body) fs.writeFileSync(path.join(dir, name), a.body);
         else if (a.path) fs.copyFileSync(a.path, path.join(dir, name));

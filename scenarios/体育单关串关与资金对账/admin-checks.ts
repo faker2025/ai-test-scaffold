@@ -169,7 +169,7 @@ async function checkTable(page: Page, orders: Order[]) {
       assert.equal(await frame.locator('#maxCreateTime').inputValue(), days[0] + ' 23:59:59');
     }, msg => assert.doesNotMatch(msg, /cash_user/));
     assert.deepEqual(calls, ['OP', 'EB']);
-    assert.deepEqual(evidence, ['admin-op-1', 'admin-eb-2']);
+    assert.deepEqual(evidence, ['admin-op-1', 'admin-eb-1']);
   } finally {
     await page.unroute('**/*', route);
   }

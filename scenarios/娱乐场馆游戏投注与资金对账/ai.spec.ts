@@ -195,7 +195,9 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         try {
           const times = [visit.from, visit.to, ...visit.bets.map(b => b.at)];
           const days = orderDays(venue, times.map(at => ({ venue, amount: 1, at, status: 'pending' as const })), localDay());
-          const { headers, cells } = await readOrderTable(admin, venue, member, days, masks => evidence.shot(admin, venue, true)('cp-6-1-query', masks));
+          let frame = 0; // 每次查询都从 1 编号，同名截图只留最后一次的结果
+          const { headers, cells } = await readOrderTable(admin, venue, member, days,
+            masks => evidence.shot(admin, venue, true)('cp-6-1-query-' + (++frame), masks));
           const check = matchBets(visit, validatedOrders(venue, member, days, headers, cells).records);
           checks.set(visit, check);
           // 查到一笔报一笔，没变化不重复报

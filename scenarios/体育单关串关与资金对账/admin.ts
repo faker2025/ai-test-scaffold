@@ -181,7 +181,9 @@ export async function pollSports(member: string, orders: readonly Order[], query
 
 export async function verifySports(page: Page, member: string, orders: readonly Order[],
     shot: (label: string, masks: Locator[]) => Promise<void>, log: (text: string) => void, progress?: (text: string) => void): Promise<void> {
-  let frame = 0;
-  await pollSports(member, orders, (provider, days) => readOrderTable(page, venue[provider], member, days,
-    masks => shot('admin-' + provider.toLowerCase() + '-' + (++frame), masks)), log, undefined, progress);
+  await pollSports(member, orders, (provider, days) => {
+    let frame = 0; // 每次查询都从 1 编号，同名截图只留最后一次的结果
+    return readOrderTable(page, venue[provider], member, days,
+      masks => shot('admin-' + provider.toLowerCase() + '-' + (++frame), masks));
+  }, log, undefined, progress);
 }

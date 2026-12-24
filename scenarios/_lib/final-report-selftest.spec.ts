@@ -101,7 +101,7 @@ test('报告写进单独目录，不带密码和自动失败截图', ({}, info) 
   try {
     const png = { contentType: 'image/png', body: Buffer.from('x') };
     const result = { status: 'failed', startTime: new Date(), duration: 1000, annotations: data.annotations, steps: [], errors: [{ message: 'Error: \x1b[31m输入 mock-secret-1 <b>失败\x1b[39m\n更多' }],
-      attachments: [{ ...png, name: 'CP5-2 银行卡' }, { ...png, name: 'screenshot' }] };
+      attachments: [{ ...png, name: 'CP5-2 银行卡', body: Buffer.from('旧图') }, { ...png, name: 'CP5-2 银行卡' }, { ...png, name: 'screenshot' }] };
     const spec = (file: string) => ({ location: { file } });
     const reporter = new FinalReporter({ dir });
     type Args = Parameters<FinalReporter['onTestEnd']>;
@@ -118,6 +118,7 @@ test('报告写进单独目录，不带密码和自动失败截图', ({}, info) 
   const page = readFileSync(`${dir}/${one}/最终报告-存取款.html`, 'utf8');
   expect(page).toContain('&lt;b&gt;失败');
   expect(page).toContain(`src="data:image/png;base64,${Buffer.from('x').toString('base64')}"`);
+  expect(page).not.toContain(Buffer.from('旧图').toString('base64')); // 同名只留最后一张
   for (const text of [printed.join('\n'), readFileSync(`${dir}/${one}/最终报告.txt`, 'utf8'), page.replace(/&lt;/g, '<').replace(/&gt;/g, '>')]) {
     expect(text).toContain('输入 <secret TESTENV_ACCOUNTS_X_PASSWORD> <b>失败');
     expect(text).not.toMatch(/mock-secret-1|\x1b/);

@@ -14,9 +14,11 @@ export async function verify(page: Page, venue: Venue, fallback: string, attempt
     priceReview.previewOdds !== undefined && !inFlight, '单笔核价复核范围不符');
   // 仍用同场全部流水排除重复匹配。人工复核只对当前一笔出结论，其余未核项不能连带解锁。
   // 等待可能跨过午夜，每次都重算查询日期、重填筛选条件并留证。
-  return verifyOrders(venue, priceReview ? [priceReview] : attempts, evidence, () => queryOrders(page, venue,
-    env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'), orderDays(venue, attempts, fallback), attempts,
-    masks => capture('cp-6-1-query', masks)), inFlight);
+  return verifyOrders(venue, priceReview ? [priceReview] : attempts, evidence, () => {
+    let frame = 0; // 每次查询都从 1 编号，同名截图只留最后一次的结果
+    return queryOrders(page, venue, env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'), orderDays(venue, attempts, fallback), attempts,
+      masks => capture('cp-6-1-query-' + (++frame), masks));
+  }, inFlight);
 }
 
 type QueryResult = Matches & { matched: number; summary: string };

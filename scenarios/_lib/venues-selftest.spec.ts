@@ -322,6 +322,9 @@ test('失败时保留游戏画面和文字，写明卡在哪个元素，不带�
     expect(evidence.lines[0]).toMatch(/失败画面 \| 观察 \| fail-3-1-EB真人-1\.png，游戏内文字：系统维护中 \/ \*\*\* 单号 … …/);
     expect(evidence.lines[0]).not.toMatch(/mockuser|123456|mock\.invalid/i);
     expect(evidence.errors).toEqual([]);
+    // 每分钟核单的截图只留最后一次，跨日或翻页的各留一张
+    for (const label of ['cp-6-1-query-1', 'cp-6-1-query-2', 'cp-6-1-query-1']) await evidence.shot(page, 'EB真人', true)(label);
+    expect(evidence.pictures.slice(1)).toEqual(['cp-6-1-query-1-EB真人.png', 'cp-6-1-query-2-EB真人.png']);
     const reason = async (run: () => Promise<unknown>) => safeReason(await run().then(() => undefined, e => e));
     expect(await reason(() => frame.getByText('注单', { exact: true }).click({ timeout: 500 }))).toMatch(/有 2 个相同元素：.*注单/);
     expect(await reason(() => frame.locator('#under').click({ timeout: 500 }))).toMatch(/被其他内容挡住：.*#under/);

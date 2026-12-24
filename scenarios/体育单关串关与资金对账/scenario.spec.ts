@@ -69,10 +69,11 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       else mask.push(f.locator('body :not(:has(*))').filter({ hasText: /\d{8,}/ }));
       if (label.startsWith('fail') && page === admin) mask.push(f.locator('table,.ant-table,.ant-dropdown'));
     }
-    const name = label + '-' + (images.length + 1) + '.png';
+    // 每分钟核单一次，同名的后台截图用新的盖掉旧的
+    const name = label + (label.includes('-admin-') ? '' : '-' + (images.length + 1)) + '.png';
     const clip = page === admin ? { x: 0, y: 95, width: 1560, height: 1505 } : undefined;
     await page.screenshot({ path: info.outputPath(name), mask, maskColor: '#425260', clip, scale: 'css', timeout: 9000 });
-    images.push(name);
+    if (!images.includes(name)) images.push(name);
     await info.attach(name, { path: info.outputPath(name), contentType: 'image/png' });
   }
   const fail = async (e: unknown, page?: Page) => {

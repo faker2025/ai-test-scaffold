@@ -98,7 +98,8 @@ export class Evidence {
   shot(page: Page, venue: string, admin = false): Shot {
     return async (label: string, masks: Locator[] = []) => {
       if (!/^[a-z0-9-]+$/i.test(label)) throw Error('检查点名称异常');
-      const name = label + '-' + venue + '-' + (this.pictures.length + 1) + '.png';
+      // 每分钟核单一次，同名的查询截图用新的盖掉旧的
+      const name = label + '-' + venue + (label.startsWith('cp-6-1-query-') ? '' : '-' + (this.pictures.length + 1)) + '.png';
       const mask = [...masks];
       for (const frame of page.frames()) {
         mask.push(frame.locator('input[type=password],input[autocomplete=one-time-code],input#code,input#keyCode,img[alt="验证码"]'));
@@ -110,7 +111,7 @@ export class Evidence {
       const clip = admin && viewport ? { x: 0, y: 95, width: viewport.width, height: viewport.height - 95 } : undefined;
       const file = this.info.outputPath(name);
       await page.screenshot({ path: file, scale: 'css', mask, clip, timeout: 8500 });
-      this.pictures.push(name);
+      if (!this.pictures.includes(name)) this.pictures.push(name);
       await this.info.attach(name, { path: file, contentType: 'image/png' });
     };
   }
