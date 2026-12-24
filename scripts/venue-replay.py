@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--count", choices=["1", "2"], default="2")
     parser.add_argument("--limit", type=int, choices=range(1, 11), default=10)
     parser.add_argument("--sandbox", action="store_true", help="确认本轮使用模拟额度，准许转入和下注")
+    parser.add_argument("--fixed", action="store_true", help="仅限 --new，发起人明确说了「固定脚本」才能加")
     parser.add_argument("--prepare", action="store_true", help="仅限 --new，自动转入并验证选场或选桌后离场，不提交")
     parser.add_argument("--h40", action="store_true", help="仅额外允许 EB 真人第二笔 H40 闲 20")
     parser.add_argument("--eb-reviewed", action="store_true", help="已核对 EB 体育历史未决记录，授权本轮新赛事")
@@ -41,6 +42,11 @@ def main():
         parser.error("--prepare 须指定 --new、--sandbox、--only，且不能指定 --h40")
     if bool(args.new) != args.sandbox:
         parser.error("新轮次和 --sandbox 必须一起指定")
+    if args.new and not args.fixed:
+        parser.error("这是固定脚本，不是默认的场馆投注。请改用 AI 随机试玩：python scripts/venue-ai.py start --sandbox。"
+                     "只有发起人的消息里写了「固定脚本」，才加 --fixed 重新运行，不要自行添加")
+    if args.fixed and not args.new:
+        parser.error("--fixed 只能和 --new 一起使用")
     if args.new and not args.new.startswith(datetime.now(SHANGHAI).strftime("%Y%m%d-")):
         parser.error("新一轮请使用今天的北京时间日期和未用过的序号")
     if args.evidence_ref is not None and not re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[0-9]{1,8}", args.evidence_ref):

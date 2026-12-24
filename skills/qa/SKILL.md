@@ -165,7 +165,7 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 | 场景 | 预演（不登录） | 复核（登录，只读） | 查单 | 执行（真实提交） |
 |------|----------------|--------------------|------|------------------|
 | 娱乐场馆 AI 随机试玩（说「执行娱乐场馆」时默认用这个） | 无，只说明计划 | 无 | `python scripts/venue-ai.py start --check <轮次>` | 见「步骤 6A」 |
-| 娱乐场馆游戏投注与资金对账（说「固定脚本」时） | `npm run scenario:venues` | `--review` | `--check <轮次>` | `--new <轮次> --sandbox`；`--prepare` 虽不投注但会转账，也算执行 |
+| 娱乐场馆游戏投注与资金对账（说「固定脚本」时） | `npm run scenario:venues` | `--review` | `--check <轮次>` | `--new <轮次> --fixed --sandbox`，发起人没说「固定脚本」不许加 `--fixed`；`--prepare` 虽不投注但会转账，也算执行 |
 | 体育单关串关与资金对账 | `npm run scenario:sports` | `--review` | `--check <轮次>` | `--new` 或 `--resume <轮次> --sandbox` |
 | 存取款 | 无，只说明计划 | `SCENARIO_DRY_RUN=1` | 须有人在机器前输入后台验证码，Slack 里不支持 | 不带上述变量运行。付款、收款会员用 `SCENARIO_PAYER`、`SCENARIO_PAYEE` 传用户名，「只取款 银行卡」用 `SCENARIO_WITHDRAW_ONLY=银行卡`，「只互转」用 `SCENARIO_TRANSFER_ONLY=1`，复核时也带上 |
 | 注册到完善个人资料 | 无，只说明计划 | 无 | 无 | 每次注册一个新账号，并存进发起人的账号文件。「补绑」「续做」时设置 `SCENARIO_ACCOUNT=<用户名>`，写了段号再加 `SCENARIO_ONLY`，不注册新账号。「只注册」（注册测试）只设 `SCENARIO_ONLY=S1`；「只登录」（登录测试）设 `SCENARIO_ONLY=LOGIN` 和 `SCENARIO_ACCOUNT=<用户名>`，没写用户名就先问。「完善资料测试」按「补绑」处理 |

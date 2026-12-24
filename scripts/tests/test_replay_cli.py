@@ -100,6 +100,8 @@ class ReplayCliTest(unittest.TestCase):
                     args = [] if mode == "review" else ["2026-12-16" if mode == "date" else RUN]
                     if submit:
                         args.append("--sandbox")
+                    if scene == "venue" and mode == "new":
+                        args.append("--fixed")
                     cmd, child = self.invoke(scene, "--" + mode, *args, env={"TESTENV_NAME": "stale"})
                     self.assertEqual(cmd[:3], [sys.executable, "scripts/test-env.py", "run"])
                     self.assertEqual(child["AI_TEST_ENV"], "uat")
@@ -135,6 +137,10 @@ class ReplayCliTest(unittest.TestCase):
             self.invoke(scene, "--preview", "--sandbox", reject=True)
             self.invoke(scene, "--check", RUN, "--sandbox", reject=True)
         self.invoke("sports", "--resume", RUN, reject=True)
+
+    def test_fixed_venue_script_needs_explicit_choice(self):
+        self.invoke("venue", "--new", RUN, "--sandbox", reject=True)
+        self.invoke("venue", "--check", RUN, "--fixed", reject=True)
 
 
 if __name__ == "__main__":
