@@ -255,7 +255,7 @@ const gameTitle = (page: Page) => within((async () =>
 type Options = {
   bridge: Pick<Bridge, 'ask'>; count: number; limit: number; skip: readonly string[]; maxSteps?: number; settle?: number; confirm?: number;
   shot: (label: string) => Promise<string>; record: (bet: Bet) => void; log: (note: string) => void;
-  random?: (n: number) => number; real?: boolean; kind?: string; game?: string; skipVenues?: readonly string[]; chose?: (venue: string) => void;
+  random?: (n: number) => number; real?: boolean; kind?: string; game?: string; chose?: (venue: string) => void;
   // 返回打开该场馆的办法，不知道类型时为空
   opener?: (venue: string) => (() => Promise<void>) | undefined | '';
   learned?: (venue: string, kind: string, img?: string) => void;
@@ -418,7 +418,7 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           break;
         case 'venue': {
           requireSafe(!visit.venue, '场馆已定为 ' + visit.venue + '，不能再换。进不去就用 problem 写明原因');
-          const { name, told } = await draw(action, [...o.skip, ...(o.skipVenues ?? [])], undefined, o.opener);
+          const { name, told } = await draw(action, o.skip, undefined, o.opener);
           visit.venue = name;
           o.chose?.(name);
           o.log(told);

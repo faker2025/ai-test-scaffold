@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--sandbox", action="store_true", help="确认本轮只用已授权的模拟额度")
     parser.add_argument("--amount", choices=[str(i) for i in range(1, 11)], metavar="1-10",
                         help="每张总额，默认 10，2 串 1 也只计一张")
+    parser.add_argument("--only", choices=["OP", "EB"], help="只投一家，默认 OP、EB 都投。查单和续跑沿用原轮次")
     parser.add_argument("--reviewed", metavar="QA-123", help="人工已复核原注单及钱包的证据编号，仅配合 --check")
     parser.add_argument("--headless", action="store_true", help="无头运行")
     args = parser.parse_args()
@@ -45,6 +46,8 @@ def main():
             parser.error("新轮次只允许北京时间当天，旧单请用 --check，不能指定未来日期")
     if mode == "check" and args.amount is not None:
         parser.error("--check 从原流水读取金额，禁止传入 --amount")
+    if args.only and mode in ("check", "resume"):
+        parser.error("--check 和 --resume 沿用原轮次的场馆，不能传 --only")
     if args.reviewed is not None and (mode != "check" or not re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[0-9]{1,8}", args.reviewed)):
         parser.error("--reviewed 仅限 --check，需提供脱敏证据编号，如 QA-123")
     if os.getenv("SCENARIO_TRACE", "") not in ("", "0"):
@@ -59,7 +62,7 @@ def main():
     child.update(AI_TEST_ENV=args.env, PYTHONUTF8="1", SCENARIO_TRACE="0",
                  SCENARIO_SPORTS_MODE=mode, SCENARIO_SPORTS_RUN=run,
                  SCENARIO_SPORTS_SANDBOX="1" if args.sandbox else "0",
-                 SCENARIO_SPORTS_REVIEWED=args.reviewed or "")
+                 SCENARIO_SPORTS_REVIEWED=args.reviewed or "", SCENARIO_SPORTS_ONLY=args.only or "")
     if args.amount is not None:
         child["SCENARIO_SPORTS_AMOUNT"] = args.amount
     output = ".playwright-mcp/sports-results/" + uuid.uuid4().hex

@@ -86,6 +86,11 @@ class ReplayCliTest(unittest.TestCase):
         self.assertEqual(venue["SCENARIO_VENUE_LIMIT"], "4")
         _, sports = self.invoke("sports", "--preview", "--amount", "5", env=env)
         self.assertEqual(sports["SCENARIO_SPORTS_AMOUNT"], "5")
+        self.assertEqual(sports["SCENARIO_SPORTS_ONLY"], "")
+        _, only = self.invoke("sports", "--new", RUN, "--sandbox", "--only", "EB")
+        self.assertEqual(only["SCENARIO_SPORTS_ONLY"], "EB")
+        for args in (["--check", RUN, "--only", "EB"], ["--resume", RUN, "--sandbox", "--only", "EB"], ["--only", "PP"]):
+            self.invoke("sports", *args, reject=True)
 
     def test_online_modes_use_only_environment_tool_and_current_authorization(self):
         for scene in ("sports", "venue"):

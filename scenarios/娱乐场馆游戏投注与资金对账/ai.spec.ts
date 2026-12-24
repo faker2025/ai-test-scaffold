@@ -24,8 +24,6 @@ const wait = 40; // 后台注单有时半小时才出来
 const list = (name: string): string[] => (process.env[name] ?? '').split(',').map(s => s.trim()).filter(Boolean);
 
 const real = process.env.TESTENV_PRODUCTION === 'true';
-// EB 体育在测试环境有历史未决记录，沿用回归脚本的规则：复核过才测
-const reviewed = real || process.env.SCENARIO_VENUE_EB_REVIEWED === '1';
 
 // wallet 是钱包页上用来确认余额已加载的场馆名，按类型随机时场馆还没定，借用配置里的第一个
 type Job = { kind?: string; venue: string; wallet: Venue };
@@ -39,13 +37,12 @@ function chooseJobs(): Job[] {
     return [...new Set(types)].map(kind => ({ kind, venue: '', wallet: open[0] }));
   }
   const only = [...new Set(list('SCENARIO_VENUE_ONLY'))];
-  requireSafe(reviewed || !only.includes('EB体育'), 'EB 体育历史未决尝试须先复核，再加 --eb-reviewed');
   if (only.length) {
     // 生产场馆更多，不限于已登记的名单，由 AI 在页面上找
     requireSafe(real || only.every(v => open.includes(v as Venue)), '场馆不在可测范围内，可选：' + open.join('、'));
     return only.map(venue => ({ venue, wallet: open.find(v => v === venue) ?? open[0] }));
   }
-  const order = open.filter(v => reviewed || v !== 'EB体育').map(v => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  const order = open.map(v => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
   return order.slice(0, Number(process.env.SCENARIO_VENUE_RANDOM) || order.length).map(venue => ({ venue, wallet: venue }));
 }
 
@@ -128,7 +125,6 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
         await h5.goto(env('TESTENV_H5_URL'), { waitUntil: 'domcontentloaded' }).catch(() => {});
         const visit = await playVenue(h5, venue, {
           bridge, count, limit, real, kind, game, skip: list('SCENARIO_VENUE_SKIP'),
-          skipVenues: kind === '体育' && !reviewed ? ['EB'] : [],
           chose: picked => save({ venue: picked }),
           opener: picked => {
             const known = registered({ kind, venue: picked });

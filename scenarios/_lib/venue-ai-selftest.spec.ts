@@ -65,8 +65,8 @@ test('按类型先抽场馆再抽游戏，指定了游戏就只能玩它', async
     { do: 'pick', options: [options[0]] },                        // 不是指定的游戏
     { do: 'pick', options },
     { do: 'bet', stake: 4, ...go }, { do: 'finish' }]);
-  const visit = await playVenue(page, '', { bridge, kind: '体育', game: '乙 游戏', skipVenues: ['EB'], chose: v => chose.push(v),
-    count: 1, limit: 10, skip: [], settle: 0, random: () => 0, shot: async l => l + '.png', log: () => {}, record: () => {} });
+  const visit = await playVenue(page, '', { bridge, kind: '体育', game: '乙 游戏', chose: v => chose.push(v),
+    count: 1, limit: 10, skip: ['EB'], settle: 0, random: () => 0, shot: async l => l + '.png', log: () => {}, record: () => {} });
   expect(chose).toEqual(['新体育']);
   expect(await page.frames()[1].evaluate('window.hits')).toEqual(['b', 'go']);
   expect(visit).toMatchObject({ kind: '体育', venue: '新体育', picks: ['乙游戏'], bets: [{ venue: '新体育' }] });

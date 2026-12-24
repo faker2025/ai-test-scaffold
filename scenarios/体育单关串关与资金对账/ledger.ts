@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { join } from 'node:path';
 import { precision, units } from '../娱乐场馆游戏投注与资金对账/accounting';
 import { ownerId as accountId, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
-import { providers, kinds, type Order, type Slip } from './model';
+import { providers, kinds, type Order, type Provider, type Slip } from './model';
 
 // adjustment 由相邻两张的余额推算，重读旧流水也能还原，无须改写原始事件。
 type Item = { order: Order; before: number; after?: number; adjustment: number };
@@ -60,12 +60,15 @@ export class SportsLedger {
   private readonly items: Item[] = [];
   private closed?: 'verified' | 'reviewed';
   private canAccept = false;
-  private constructor(private file: string, private owner: string, private writable: boolean, private size: number) {}
+  private constructor(private file: string, private owner: string, private writable: boolean, private size: number,
+    private only?: Provider) {}
 
   get orders(): Order[] { return structuredClone(this.items.map(i => i.order)); }
   get changes() { return structuredClone(this.items); }
+  /** 本轮投哪些场馆，旧流水没记就是两家都投 */
+  get scope(): readonly Provider[] { return this.only ? [this.only] : providers; }
   get pending() { return this.items.length > 0 && this.items.at(-1)?.after === undefined; }
-  get complete() { return this.items.length === 4 && !this.pending; }
+  get complete() { return this.items.length === this.scope.length * kinds.length && !this.pending; }
   private get hasDebitGap() { return this.items.some((item, n) => n > 0 && this.isGap(this.items[n - 1], item.order, item.before)); }
   private isGap(last: Item, order: Order, before: number) {
     return units(before) < units(minNext(last.after!, last.order.provider !== order.provider));
@@ -73,15 +76,15 @@ export class SportsLedger {
   get verified() { return this.closed === 'verified' && !this.hasDebitGap; }
   get reviewed() { return this.closed === 'reviewed'; }
 
-  static create(root: string, run: string, member: string) {
+  static create(root: string, run: string, member: string, only?: Provider) {
     const file = ledgerPath(root, run), owner = ownerId(member);
     mkdirSync(root, { recursive: true });
     if (existsSync(file)) throw Error('轮次已使用，只能 --check 原轮次');
     const open = SportsLedger.unsettled(root, member);
     if (open) throw new UnresolvedRound(open, '体育单关串关未核流水');
-    const header = JSON.stringify({ version: 1, run, owner }) + '\n';
+    const header = JSON.stringify({ version: 1, run, owner, only }) + '\n';
     writeFileSync(file, header, { flag: 'wx', flush: true });
-    return new SportsLedger(file, owner, true, Buffer.byteLength(header));
+    return new SportsLedger(file, owner, true, Buffer.byteLength(header), only);
   }
 
   // 返回该会员尚未结案的轮次号。娱乐场馆场景开新一轮前也用它检查。
@@ -109,7 +112,7 @@ export class SportsLedger {
   static async resume(root: string, run: string, member: string, amount: number,
       verify: (orders: Order[]) => Promise<void>) {
     const ledger = SportsLedger.read(root, run, member);
-    const sequence = providers.flatMap(p => kinds.map(k => p + '/' + k));
+    const sequence = ledger.scope.flatMap(p => kinds.map(k => p + '/' + k));
     if (ledger.closed || ledger.pending || ledger.complete ||
         ledger.items.some(({ order }, index) =>
           sequence[index] !== order.provider + '/' + order.kind || order.amount !== amount)) {
@@ -129,8 +132,9 @@ export class SportsLedger {
       const data = readFileSync(file, 'utf8');
       if (!data.endsWith('\n')) throw Error();
       const [header, ...events] = data.slice(0, -1).split('\n').map(line => JSON.parse(line));
-      if (header.version !== 1 || header.run !== run || !/^[0-9a-f]{64}$/.test(header.owner)) throw Error();
-      const ledger = new SportsLedger(file, header.owner, false, Buffer.byteLength(data));
+      if (header.version !== 1 || header.run !== run || !/^[0-9a-f]{64}$/.test(header.owner) ||
+          (header.only !== undefined && !providers.includes(header.only))) throw Error();
+      const ledger = new SportsLedger(file, header.owner, false, Buffer.byteLength(data), header.only);
       for (const event of events) ledger.apply(event, false);
       return ledger;
     } catch {
@@ -175,6 +179,7 @@ export class SportsLedger {
     if (event.action === 'begin') {
       if (this.pending || event.order.ticket !== undefined) throw Error('存在待核注单或提交状态错误');
       if (!Number.isSafeInteger(event.order.at) || event.order.at <= 0) throw Error('提交时间无效');
+      if (!this.scope.includes(event.order.provider)) throw Error('该场馆不在本轮范围内');
       validateSlip(event.order, event.before, this.items);
       // 切换 OP/EB 也要与全局上一张衔接，只放过不到 1 元的尾款。历史负差仅供人工核查。
       if (last) adjustment = (units(event.before) - units(last.after)) / precision;
@@ -191,7 +196,7 @@ export class SportsLedger {
     } else {
       if (!last || !Number.isSafeInteger(event.at) || event.at < last.order.at) throw Error('缺少原投注流水或复核时间异常');
       if (event.action === 'verified') {
-        if (!this.complete) throw Error('四张订单的扣款尚未全部核实');
+        if (!this.complete) throw Error('本轮订单的扣款尚未全部核实');
       } else if (event.action === 'reviewed') {
         if (typeof event.ref !== 'string' || !/^[A-Z][A-Z0-9]{1,9}-\d{1,8}$/.test(event.ref)) throw Error('需要脱敏证据编号，如 QA-123');
         if (this.pending && event.at - last.order.at < 30 * 60_000) throw Error('待核提交未满 30 分钟，不能人工结案');

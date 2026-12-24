@@ -36,7 +36,7 @@ export async function checkLedger(root: string) {
   assert.throws(() => pending.begin(double, 90.53), /复查/);
   assert.throws(() => pending.accept(90.53), /重复确认/);
   assert.throws(() => ledger.begin(double, 90.53), /待核/);
-  assert.throws(() => pending.markVerified(), /四张/);
+  assert.throws(() => pending.markVerified(), /尚未全部核实/);
   assert.throws(() => create(next), /未核流水.*npm run scenario:sports -- --check 20261216-01$/);
   assert.throws(() => SportsLedger.read(root, run, 'someone-else'), /会员/);
   ledger.accept(90.53, 'OP0001');
@@ -180,6 +180,22 @@ export async function checkLedger(root: string) {
   assert.match(gapNote({ ...rows[2], before: rows[1].after! - 1, adjustment: -1 }, rows[1]), /需人工复核/); // 满 1 元不算尾款
   assert.deepEqual([gapNote(rows[0]), gapNote(rows[1], rows[0])], ['—', '未变']);
   assert.equal(SportsLedger.unsettled(tailDir, member), undefined);
+  // 只投一家：两张就算完整，范围写进流水，重读和续跑都沿用
+  const onlyDir = join(root, 'only');
+  const eb = SportsLedger.create(onlyDir, run, member, 'EB');
+  assert.throws(() => eb.begin(single, 100), /不在本轮范围/);
+  eb.begin({ ...single, provider: 'EB' }, 100);
+  eb.accept(90);
+  assert.ok(!eb.complete);
+  assert.throws(() => eb.markVerified(), /尚未全部核实/);
+  const rest = await SportsLedger.resume(onlyDir, run, member, 10, async () => {});
+  assert.deepEqual(rest.scope, ['EB']);
+  rest.begin({ ...double, provider: 'EB', amount: 10 }, 90);
+  rest.accept(80);
+  assert.ok(rest.complete);
+  rest.markVerified();
+  assert.equal(SportsLedger.unsettled(onlyDir, member), undefined);
+  assert.deepEqual(SportsLedger.read(root, run, member).scope, ['OP', 'EB']);
   const bad = join(root, 'damaged');
   SportsLedger.create(bad, run, member);
   appendFileSync(join(bad, run + '.jsonl'), '{"action":"beg');

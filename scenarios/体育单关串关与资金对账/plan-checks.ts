@@ -16,6 +16,11 @@ export function checkPlan(): void {
   assert.equal(plan(review).amount, 10);
   assert.equal(plan({ ...fresh, SCENARIO_SPORTS_AMOUNT: '1' }).amount, 1);
   assert.equal(plan({ ...check, SCENARIO_SPORTS_REVIEWED: 'QA-123' }).reviewed, 'QA-123');
+  assert.equal(plan(fresh).only, undefined);
+  assert.equal(plan({ ...fresh, SCENARIO_SPORTS_ONLY: 'EB' }).only, 'EB');
+  assert.equal(plan({ ...review, SCENARIO_SPORTS_ONLY: 'OP' }).only, 'OP');
+  assert.throws(() => plan({ ...fresh, SCENARIO_SPORTS_ONLY: 'PP' }), /OP 或 EB/);
+  for (const e of [check, resume]) assert.throws(() => plan({ ...e, SCENARIO_SPORTS_ONLY: 'EB' }), /沿用/);
   for (const amount of ['0', '-1', '11', '1.5', '1e1', '', '10 ']) {
     assert.throws(() => plan({ ...fresh, SCENARIO_SPORTS_AMOUNT: amount }), /总额/);
   }

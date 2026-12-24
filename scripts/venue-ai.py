@@ -95,7 +95,6 @@ def start(args, parser):
         "SCENARIO_VENUE_TYPES": types, "SCENARIO_VENUE_GAME": args.game or "",
         "SCENARIO_VENUE_SKIP": args.skip or "", "SCENARIO_VENUE_COUNT": str(args.count),
         "SCENARIO_VENUE_LIMIT": str(args.limit), "SCENARIO_VENUE_SANDBOX": "1" if args.sandbox else "0",
-        "SCENARIO_VENUE_EB_REVIEWED": "1" if args.eb_reviewed else "0",
         "SCENARIO_VENUE_BRIDGE": str(BRIDGE),
     })
     if args.production:
@@ -126,7 +125,6 @@ def main():
     begin.add_argument("--skip", help="不抽这些游戏或场馆，多个用英文逗号分隔")
     begin.add_argument("--count", type=int, choices=(1, 2), default=1, help="每个场馆投几笔")
     begin.add_argument("--limit", type=int, choices=range(1, 21), default=20, metavar="1-20", help="单笔上限，有的游戏最低要 20 元")
-    begin.add_argument("--eb-reviewed", action="store_true", help="已核对 EB 体育历史未决记录，本轮可以测")
     begin.add_argument("--check", metavar="轮次", help="只登录后台，重新核对这一轮")
     begin.add_argument("--headless", action="store_true")
     sub.add_parser("next", help="等待并显示当前一步")

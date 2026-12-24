@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { isTestHost, localDay, requireSafe, requireTestEnv } from '../娱乐场馆游戏投注与资金对账/run';
+import { providers, type Provider } from './model';
 
 export type Plan = {
   mode: 'preview' | 'review' | 'check' | 'new' | 'resume';
   run: string;
   amount: number;
+  only?: Provider;
   reviewed?: string;
 };
 
@@ -21,6 +23,7 @@ export function planFrom(e: NodeJS.ProcessEnv, today = localDay()): Plan {
   const run = e.SCENARIO_SPORTS_RUN ?? '';
   const reviewed = e.SCENARIO_SPORTS_REVIEWED || undefined;
   const amount = e.SCENARIO_SPORTS_AMOUNT ?? '10';
+  const only = providers.find(p => p === e.SCENARIO_SPORTS_ONLY);
   const submitting = mode === 'new' || mode === 'resume';
   requireSafe(mode === 'preview' || mode === 'review' || mode === 'check' || submitting, '无效体育场景模式');
   requireSafe(!e.SCENARIO_TRACE || e.SCENARIO_TRACE === '0', '体育场景禁止记录 trace');
@@ -28,6 +31,8 @@ export function planFrom(e: NodeJS.ProcessEnv, today = localDay()): Plan {
     '新轮次和续跑须明确授权使用模拟额度');
   requireSafe(/^(?:[1-9]|10)$/.test(amount), '每张注单总额须为 1 至 10 的整数');
   requireSafe(mode !== 'check' || e.SCENARIO_SPORTS_AMOUNT === undefined, '查单只读原流水金额');
+  requireSafe(!e.SCENARIO_SPORTS_ONLY || only, '场馆只能是 OP 或 EB');
+  requireSafe(!only || (mode !== 'check' && mode !== 'resume'), '查单和续跑沿用原轮次的场馆范围');
   requireSafe(!reviewed || (mode === 'check' && /^[A-Z][A-Z0-9]{1,9}-\d{1,8}$/.test(reviewed)),
     '人工复核须指定原轮次和脱敏证据编号');
   if (mode !== 'preview') checkEnv(e);
@@ -37,7 +42,7 @@ export function planFrom(e: NodeJS.ProcessEnv, today = localDay()): Plan {
       new Date(date).toISOString().slice(0, 10) === date, '轮次格式应为 YYYYMMDD-NN，序号为 01 至 99');
     requireSafe(submitting ? date === today : date <= today, '提交只允许北京时间当天轮次，查单不能指定未来日期');
   } else requireSafe(!run, '预演及只读预检不接受轮次号');
-  return { mode, run, amount: Number(amount), reviewed };
+  return { mode, run, amount: Number(amount), only, reviewed };
 }
 
 // test-env.py show 只在内存中比对，错误中不包含网址、账号或原始配置。
