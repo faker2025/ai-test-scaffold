@@ -17,7 +17,7 @@ import { env, checkpointShot, totpFromSecret } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import * as fs from 'node:fs';
-import { loginAdmin, DEFAULT_ADMIN_STORAGE } from '../_lib/admin-login';
+import { loginAdmin, DEFAULT_ADMIN_STORAGE, preferAdminOcr } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
 import { installToastRecorder } from '../_lib/toasts';
 import { submitDeposit } from './deposits';
@@ -657,9 +657,9 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
     if (adminPage) return adminPage;
     const admin = await newAdminPage(browser);
     await test.step('后台登录', async () => {
-      // 只核对模式：登录态过期时验证码由人手动输入（运行加 --headed），不做 OCR
+      // UAT、SIT 查单和完整流程使用相同的后台登录策略。其他环境保留只核对模式的人工输入。
       try {
-        await loginAdmin(admin, { manualCaptcha: verifyOnly ? true : undefined, manualFallback: !headless });
+        await loginAdmin(admin, { manualCaptcha: verifyOnly && !preferAdminOcr() ? true : undefined, manualFallback: !headless });
       } catch (e) {
         await checkpointShot(admin, testInfo, 'FAIL 后台登录');
         throw e;

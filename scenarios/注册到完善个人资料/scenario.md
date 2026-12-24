@@ -15,7 +15,7 @@
 | 录制来源 | `scenarios/注册到完善个人资料/recordings/01-注册.ts`（不入库），录制日期 2026-12-09 |
 | 实跑记录 | 2026-12-09，账号 `auto1234ab`，证据截图 `examples/场景-注册到完善个人资料/evidence/cp-S*-1.png` |
 | 需求依据 | 无 PRD。检查点「预期」为实跑观察到的页面原文；字段规则来自产品答复（2026-12-09，见待确认表） |
-| 回归脚本 | `scenario.spec.ts`（2026-12-11 由本文件生成，同日实跑 S1～S10 全部通过，见 `examples/场景-注册到完善个人资料/执行记录-2026-12-11.md`）；后台登录用 `loginAdmin()`，默认 OCR，`ADMIN_MANUAL_CAPTCHA=1` + `--headed` 时人工输入 |
+| 回归脚本 | `scenario.spec.ts`（2026-12-11 由本文件生成，同日实跑 S1～S10 全部通过，见 `examples/场景-注册到完善个人资料/执行记录-2026-12-11.md`）；后台登录用 `loginAdmin()`，UAT、SIT 优先 OCR，识别失败且窗口可接管时才转人工，见[登录规则](../README.md#登录页图形验证码后台) |
 
 ## 参数
 
@@ -300,7 +300,7 @@ SCENARIO_ACCOUNT=<用户名> AI_TEST_ENV=uat python scripts/test-env.py run npx 
 
 **前置**：PC 端独立窗口 `isolatedContext=admin`（`playwright-pc`），与前台 H5 窗口同时打开、互不影响。同一次执行只登录一次。
 
-**登录**：后台登录页需要登录名、密码、动态验证码、**图片验证码**。图片验证码用 `python scripts/ocr-captcha.py` 本地识别（脚本用 `_lib/admin-login.ts` 的 `loginAdmin()`，失败换一张重试 3 次），登录后保存登录态到 `.playwright-mcp/storage/`，按环境和后台账号分文件（不入库、AI 不打开），后续执行优先复用。动态验证码：SIT 实测（2026-12-09）留空可通过，需要时在 `accounts.admin` 下配 `totp_secret`。识别出的字符只在当步填写，不写进执行记录。详见待确认 #18。
+**登录**：后台登录页需要登录名、密码、动态验证码、**图片验证码**。图片验证码用 `python scripts/ocr-captcha.py` 本地识别（脚本用 `_lib/admin-login.ts` 的 `loginAdmin()`，失败换图，最多尝试 3 次），登录后保存登录态到 `.playwright-mcp/storage/`，按环境和后台账号分文件（不入库、AI 不打开），后续执行优先复用。动态验证码：SIT 实测（2026-12-09）留空可通过，需要时在 `accounts.admin` 下配 `totp_secret`。识别出的字符只在当步填写，不写进执行记录。详见待确认 #18。
 
 | # | 操作 | 定位意图 | 数据 |
 |---|------|----------|------|

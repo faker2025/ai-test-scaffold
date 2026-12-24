@@ -3,7 +3,7 @@ import { test, type Browser } from '@playwright/test';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openBrowser } from '../_lib/browser';
-import { loginAdmin } from '../_lib/admin-login';
+import { loginAdmin, preflightAdminOcr } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
@@ -104,6 +104,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       const names = chosen.map(j => j.venue || j.kind + '（随机场馆）');
       const game = process.env.SCENARIO_VENUE_GAME || undefined;
       requireSafe(!game || chosen.length === 1 && chosen[0].venue, '指定游戏时要同时指定一个场馆');
+      if (!real) preflightAdminOcr({ manualFallback: !headless });
       mkdirSync(root, { recursive: true });
       writeFileSync(ledger, JSON.stringify({ count }) + '\n', { flag: 'wx' });
       evidence.log('AI 试玩', '观察', '本轮范围：' + names.join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');

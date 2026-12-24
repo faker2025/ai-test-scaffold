@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { solveCaptcha, type CaptchaReadOptions } from './captcha';
+import { checkOcrReady, LOGIN_STOP, solveCaptcha, type CaptchaReadOptions } from './captcha';
 import { env, totp } from './testenv';
 
 export const ADMIN_SELECTORS = {
@@ -40,7 +40,7 @@ export interface AdminLoginOptions {
   captcha?: CaptchaReadOptions;
   /**
    * 图片验证码由人在窗口里输入（需 --headed 运行）：自动填账号密码和动态码，然后等人输入验证码并点「登录」，
-   * 不做 OCR。也可用环境变量 ADMIN_MANUAL_CAPTCHA=1 打开。默认等 5 分钟。
+   * 专用于保存登录态、生产人工核单等明确要求手动登录的入口。默认等 5 分钟。
    */
   manualCaptcha?: boolean;
   /** 自动识别没成功时改由人输入。只在有窗口时开，无头运行没人能输入 */
@@ -104,24 +104,65 @@ async function adminDynamicCode(account: string): Promise<string> {
   return process.env[`${prefix}_KEY_CODE`] ?? '';
 }
 
-/** 读登录失败提示，只取含关键词的一行，不 dump 整页文本。 */
+/** 仅取固定的登录失败类别。 */
 async function readLoginError(page: Page): Promise<string | null> {
   const text = await page
     .locator('body')
     .innerText({ timeout: 2_000 })
     .catch(() => '');
-  const line = text
-    .split('\n')
-    .map((s) => s.trim())
-    .find((s) => /错误提示|登录失败|次数过多|验证码(错误|不正确|已失效)|密码错误|账号不存在|已锁定/.test(s));
-  return line ? line.slice(0, 200) : null;
+  // 不把整行页面内容带进日志，账号错误、锁定提示优先于通用的“登录失败”。
+  return text.match(LOGIN_STOP)?.[0]
+    ?? text.match(/验证码(?:错误|不正确|已失效)|登录失败|错误提示/)?.[0] ?? null;
 }
 
-/**
- * 自动登录管理后台：已登录则直接返回；否则填账号密码 + 动态验证码 + OCR 识别图片验证码。
- * 失败抛错，信息里带页面提示与需要补的配置项。
- */
+function stopOnLoginError(message: string): void {
+  const stop = message.match(LOGIN_STOP)?.[0];
+  if (stop) throw new Error(`[阻塞] 后台登录：${stop}，已停止重试`);
+}
+
+function production(): boolean {
+  const name = process.env.TESTENV_NAME ?? process.env.AI_TEST_ENV ?? '';
+  return /^(true|1)$/i.test(process.env.TESTENV_PRODUCTION ?? '') || /^(prod|production)$/i.test(name)
+    || (!!name && process.env.AI_TEST_PRODUCTION === name);
+}
+
+/** SIT 在 /qa 中使用 test 键。测试场景不继承机器遗留的人工模式。 */
+export function preferAdminOcr(): boolean {
+  return !production() && /^(uat|test|sit)$/i.test(process.env.TESTENV_NAME ?? process.env.AI_TEST_ENV ?? '');
+}
+
+// 受管 Chrome 直接连接已有进程，命令行的 --headed 不能证明有人能看到窗口。
+function manualWindowAvailable(opts: AdminLoginOptions): boolean {
+  return opts.manualFallback !== false &&
+    (!process.env.CAIO_TEST_BROWSER_ENDPOINT || process.env.ADMIN_MANUAL_WINDOW === '1');
+}
+
+function ocrFailure(error: Error): string {
+  // 仅输出分类，不回显 OCR 子进程的原始输出、页面内容或表单值。
+  return error.message.match(/找不到 Python|找不到 OCR 脚本|识别缺少依赖|调用 OCR 脚本失败|OCR 脚本退出码 \d+|OCR 脚本输出不是 JSON|验证码图片加载超时|识别不可用|验证码未写入输入框|验证码(?:错误|不正确|已失效)|登录失败|连续 \d+ 次提交未通过|一次都没能提交/)?.[0]
+    ?? '未能确认登录成功';
+}
+
+/** AI 试玩的后台核单晚于前台操作，先检查依赖；不打开后台、不触发登录。 */
+export function preflightAdminOcr(opts: Pick<AdminLoginOptions, 'captcha' | 'manualFallback'>): void {
+  if (!preferAdminOcr()) return;
+  try {
+    checkOcrReady(opts.captcha);
+    console.log('[后台登录] OCR 依赖就绪，尚未登录');
+  } catch (e) {
+    const reason = 'OCR 预检失败（' + ocrFailure(e as Error) + '）';
+    if (!opts.manualFallback || !manualWindowAvailable(opts)) {
+      throw new Error(`[阻塞] ${reason}，没有已确认可接管的窗口，未进场`);
+    }
+    console.log('[后台登录] ' + reason + '，登录时仍先尝试 OCR，失败后需人工接管');
+  }
+}
+
+/** 已登录时复用会话。只有人工入口或识别失败且能接管时才等待输入。 */
 export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Promise<AdminLoginResult> {
+  const autoFirst = preferAdminOcr();
+  const manual = opts.manualCaptcha ?? (!autoFirst && process.env.ADMIN_MANUAL_CAPTCHA === '1');
+  if (production() && !manual) throw new Error('生产后台禁止自动识别，请使用人工验证');
   const account = opts.account ?? 'admin';
   const prefix = `TESTENV_ACCOUNTS_${account.toUpperCase()}`;
 
@@ -136,9 +177,11 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     }
   }
   if (await isAdminLoggedIn(page)) {
+    console.log('[后台登录] 复用有效登录态，未调用 OCR');
     return { alreadyLoggedIn: true, attempts: 0 };
   }
   await waitLoginForm(page);
+  stopOnLoginError((await readLoginError(page)) ?? '');
 
   // 首次填表与「重试前重填」共用：提交失败后页面整页重刷，非验证码字段会被清空
   const fillForm = async () => {
@@ -151,13 +194,18 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
       await page.locator(ADMIN_SELECTORS.keyCode).fill(await adminDynamicCode(account));
     }
   };
+  if (manual && !manualWindowAvailable(opts)) throw new Error('[阻塞] 后台登录需要人工验证，没有已确认可接管的窗口');
   await fillForm();
 
-  const byHand = async (): Promise<AdminLoginResult> => {
+  const byHand = async (reason: string): Promise<AdminLoginResult> => {
+    if (!manualWindowAvailable(opts)) {
+      throw new Error(`[阻塞] 后台登录：${reason}，没有已确认可接管的窗口，未等待人工输入`);
+    }
     const waitMs = opts.manualWaitMs ?? 5 * 60 * 1000;
+    const duration = waitMs < 60_000 ? Math.ceil(waitMs / 1000) + ' 秒' : Math.ceil(waitMs / 60_000) + ' 分钟';
     await page.locator(ADMIN_SELECTORS.captchaInput).first().fill('', { timeout: 5_000 }).catch(() => {});
     await page.locator(ADMIN_SELECTORS.captchaInput).first().focus({ timeout: 5_000 }).catch(() => {});
-    const ask = `[需要人工] 后台登录：账号密码已填好，请在弹出的窗口里输入图片验证码并点「登录」（最多等 ${Math.round(waitMs / 60000)} 分钟）`;
+    const ask = `[需要人工] 后台登录：${reason}。请在当前后台窗口输入图片验证码并点「登录」（最多等 ${duration}）`;
     console.log(ask);
     await opts.onManual?.(ask);
     const deadline = Date.now() + waitMs;
@@ -165,14 +213,15 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     while (!(await isAdminLoggedIn(page))) {
       if (Date.now() > deadline) {
         throw new Error(
-          `后台登录：${Math.round(waitMs / 60000)} 分钟内未检测到登录成功（验证码需手动输入，运行时要加 --headed）` +
+          `后台登录：${duration}内未检测到登录成功（验证码需手动输入，运行时要加 --headed）` +
             (lastError ? `；页面最后提示「${lastError}」` : ''),
         );
       }
-      // 验证码错误后登录页整页重刷，账号密码被清空（2026-12-10 实测）：发现为空就重填，人只需再输验证码
+      // 锁定和密码错误也可能只更新提示，不清空登录名。
+      const err = (await readLoginError(page)) ?? '';
+      stopOnLoginError(err);
       const name = page.locator(ADMIN_SELECTORS.loginName).first();
       if ((await name.count().catch(() => 0)) > 0 && (await name.inputValue().catch(() => 'x')) === '') {
-        const err = (await readLoginError(page).catch(() => '')) || '';
         if (err && err !== lastError) {
           lastError = err;
           console.log(`[提示] 后台登录页提示「${err}」，已重填账号密码，请重新输入图片验证码`);
@@ -185,8 +234,10 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     if (opts.storageStatePath !== false) await saveAdminSession(page, opts.storageStatePath ?? DEFAULT_ADMIN_STORAGE);
     return { alreadyLoggedIn: false, attempts: 0 };
   };
-  if (opts.manualCaptcha ?? process.env.ADMIN_MANUAL_CAPTCHA === '1') return byHand();
+  if (manual) return byHand('本次为人工验证，未调用 OCR');
 
+  console.log('[后台登录] 准备自动识别登录图片' +
+    (autoFirst && process.env.ADMIN_MANUAL_CAPTCHA === '1' ? '，测试环境已忽略遗留人工开关' : ''));
   const result = await solveCaptcha({
     image: page.locator(ADMIN_SELECTORS.captchaImage).first(),
     input: page.locator(ADMIN_SELECTORS.captchaInput),
@@ -197,20 +248,15 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     maxAttempts: opts.maxAttempts ?? 3,
     ...opts.captcha,
   }).catch(async (e: Error) => {
-    // 后台限制登录这类原因已经写明，不再套「可能原因」的猜测，免得往验证码精度上带
-    if (/限制登录|次数过多|已锁定|稍后再试/.test(e.message)) throw e;
-    // 账号密码不对时，换人输入验证码也登录不了
-    if (opts.manualFallback && !/密码错误|账号不存在/.test(e.message)) {
-      console.log('[提示] 后台验证码自动识别没成功，改由人工输入');
-      return byHand();
-    }
-    throw new Error(
-      `${e.message}\n可能原因：① 账号密码不对（核对 test-env.toml）；` +
-        `② 该环境强制要求动态验证码（在 [${account}] 下加 totp_secret，或加 key_code 固定码）；` +
-        `③ 验证码识别效果下降（重跑 CAPTCHA_SELFTEST=1 的 captcha-selftest.spec.ts 复核）。`,
-    );
+    stopOnLoginError(e.message);
+    const reason = 'OCR 自动登录未通过（' + ocrFailure(e) + '）';
+    console.log('[后台登录] ' + reason);
+    if (opts.manualFallback === undefined) throw new Error(reason);
+    return byHand(reason);
   });
 
+  if ('alreadyLoggedIn' in result) return result; // 人工分支已按需保存登录态
+  console.log(`[后台登录] OCR 登录成功，第 ${result.attempts} 次尝试通过`);
   if (opts.storageStatePath !== false) {
     await saveAdminSession(page, opts.storageStatePath ?? DEFAULT_ADMIN_STORAGE);
   }

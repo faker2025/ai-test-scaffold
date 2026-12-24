@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { Frame, Locator } from '@playwright/test';
 
+export const LOGIN_STOP = /次数过多|已锁定|稍后再试|限制登录|密码错误|账号不存在/;
 const SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'ocr-captcha.py');
 
 export type CaptchaCharset = 'digits' | 'alnum' | 'any';
@@ -46,17 +47,12 @@ export function pythonExecutable(explicit?: string): string {
   return explicit ?? process.env.PYTHON ?? process.env.PYTHON_BIN ?? 'python';
 }
 
-/** 识别一张图片字节（PNG / JPEG）。同步调用，单次约 0.5 秒。 */
-export function ocrCaptcha(image: Buffer, opts: CaptchaReadOptions = {}): CaptchaRead {
+/** 预检和实际识别共用同一个 Python、脚本和超时。 */
+function runOcr(args: string[], opts: CaptchaReadOptions, image?: Buffer): Buffer {
   if (!existsSync(SCRIPT)) {
     throw new Error(`找不到 OCR 脚本：${SCRIPT}（确认从仓库内运行，或检查 scripts/ocr-captcha.py 是否存在）`);
   }
-  const args = [SCRIPT, '--stdin', '--json'];
-  args.push('--charset', opts.charset ?? 'digits');
-  if (opts.length !== undefined) args.push('--length', String(opts.length));
-  if (opts.minConfidence !== undefined) args.push('--min-conf', String(opts.minConfidence));
-
-  const res = spawnSync(pythonExecutable(opts.python), args, {
+  const res = spawnSync(pythonExecutable(opts.python), [SCRIPT, ...args], {
     input: image,
     timeout: opts.timeoutMs ?? 20_000,
     maxBuffer: 1024 * 1024,
@@ -70,21 +66,28 @@ export function ocrCaptcha(image: Buffer, opts: CaptchaReadOptions = {}): Captch
     }
     throw new Error(`调用 OCR 脚本失败：${err.message}`);
   }
-  const stderr = res.stderr?.toString('utf8').trim() ?? '';
-  if (res.status === 3) {
-    throw new Error(`图形验证码识别缺少依赖：${stderr}\n安装：pip install -r scripts/requirements-ocr.txt`);
-  }
-  if (res.status === 4) {
-    throw new CaptchaUnusableError(`识别不可用：${stderr || '未知原因'}`);
-  }
-  if (res.status !== 0) {
-    throw new Error(`OCR 脚本退出码 ${res.status}：${stderr || '无错误输出'}`);
-  }
+  if (res.status === 3) throw new Error('图形验证码识别缺少依赖，请检查 scripts/requirements-ocr.txt');
+  if (res.status === 4) throw new CaptchaUnusableError('识别不可用');
+  if (res.status !== 0) throw new Error(`OCR 脚本退出码 ${res.status}`);
+  return res.stdout;
+}
+
+export function checkOcrReady(opts: CaptchaReadOptions = {}): void {
+  runOcr(['--check'], opts);
+}
+
+/** 识别一张图片字节（PNG / JPEG）。同步调用，单次约 0.5 秒。 */
+export function ocrCaptcha(image: Buffer, opts: CaptchaReadOptions = {}): CaptchaRead {
+  const args = ['--stdin', '--json', '--charset', opts.charset ?? 'digits'];
+  if (opts.length !== undefined) args.push('--length', String(opts.length));
+  if (opts.minConfidence !== undefined) args.push('--min-conf', String(opts.minConfidence));
+  console.log('[后台登录] 调用本地 OCR 脚本');
+  const output = runOcr(args, opts, image);
   let parsed: OcrJson;
   try {
-    parsed = JSON.parse(res.stdout.toString('utf8')) as OcrJson;
+    parsed = JSON.parse(output.toString('utf8')) as OcrJson;
   } catch {
-    throw new Error(`OCR 脚本输出不是 JSON：${res.stdout.toString('utf8').slice(0, 200)}`);
+    throw new Error('OCR 脚本输出不是 JSON');
   }
   return { text: parsed.text, confidence: parsed.confidence };
 }
@@ -246,8 +249,8 @@ export async function solveCaptcha(opts: SolveCaptchaOptions): Promise<SolveCapt
           return { attempts: attempt, confidence: read.confidence, text: read.text };
         }
         lastError = (await opts.readErrorText?.().catch(() => null)) || '提交后仍未通过';
-        // 后台已经按失败次数限制登录：再试只会把锁定期延长，直接停
-        if (/次数过多|已锁定|稍后再试|限制登录/.test(lastError)) break;
+        // 凭据错误或后台限频时立即停止，不刷新重试。
+        if (LOGIN_STOP.test(lastError)) break;
       } catch (e) {
         if (!(e instanceof CaptchaUnusableError)) throw e;
         lastError = e.message;

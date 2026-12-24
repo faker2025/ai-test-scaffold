@@ -178,7 +178,10 @@ pip install -r scripts/requirements-ocr.txt   # ddddocr==1.6.1，模型随包分
 python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即可
 ```
 
-- 脚本里直接用 `_lib/admin-login.ts` 的 `loginAdmin(page)`：打开 `admin_url`，已是登录态就跳过；否则填账号密码（`TESTENV_ACCOUNTS_ADMIN_*`）、按需填动态验证码、识别图片验证码后提交（有窗口时，识别没成功就转人工输入），成功保存登录态到 `.playwright-mcp/storage/`（按环境和后台账号分文件，不入库）
+- [loginAdmin](./_lib/admin-login.ts) 优先复用有效登录态。UAT（`uat`）、SIT（`test`，兼容 `sit`）的场景需要重新登录时，包含存取款只查单和 AI 试玩原轮次核单，一律先尝试本地 OCR。会忽略机器残留的 `ADMIN_MANUAL_CAPTCHA=1`。账号或密码错误、受限时停止重试。单独保存登录态的工具仍由人输入。注册和存取款按环境及账号保存会话到本机，禁止入库。
+- OCR 失败且有可操作窗口才转人工。无头模式不等待。受管 Chrome 默认视为不可接管，即使传了 `--headed`。只有本次操作人确认窗口可交互时，才在本次命令环境中设置 `ADMIN_MANUAL_WINDOW=1`，不写进长期配置。这只确认人工输入条件，不改变 OCR 的优先级。生产禁止自动识别。
+- 登录过程看 `[后台登录]`、`[需要人工]` 和 `[阻塞]` 日志。依赖检查成功不能证明登录成功。涉及提交的任务按 [/qa 步骤 3](../skills/qa/SKILL.md) 先核对条件，避免提交后才发现无法查单。
+- [离线回归](./_lib/admin-login-selftest.spec.ts) 只使用本机模拟表单。设置 `ADMIN_OCR_OFFLINE_TEST=1` 时包含合成数字图片的真实 OCR 测试，与下面会登录的自检不同。
 - 验证码必须识别**页面上当前显示**的那张：`_lib/captcha.ts` 对 `<img>` 截图后识别，**不要**改成按图片地址重新请求（会让这张立即失效）
 - 单独识别一张图：`python scripts/ocr-captcha.py <图片文件>`，从标准输入读：`… | python scripts/ocr-captcha.py --stdin`
 - 换了环境或升级识别库后复核：`CAPTCHA_SELFTEST=1 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/captcha-selftest.spec.ts" --project=pc`（会真实登录一次）

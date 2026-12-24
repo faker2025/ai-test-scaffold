@@ -2,7 +2,7 @@
 //
 // 运行（每次会在测试环境注册一个新账号并绑定测试数据，只在测试环境运行）：
 //   python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/注册到完善个人资料" --project=h5
-// 后台验证码默认用 loginAdmin 的 OCR；要自己输入时加 ADMIN_MANUAL_CAPTCHA=1 并带 --headed。
+// 后台验证码由 loginAdmin 处理，UAT、SIT 优先 OCR。
 //
 // 给已保存的会员补绑资料（不注册）：设置 SCENARIO_ACCOUNT=<用户名>，已绑定的自动跳过；只补某几段时再加 SCENARIO_ONLY=S9,S5
 // 只注册：SCENARIO_ONLY=S1；只登录已保存的会员：SCENARIO_ACCOUNT=<用户名> SCENARIO_ONLY=LOGIN。这两种都不用后台账号
@@ -637,7 +637,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
     if (admin) return admin;
     admin = await newAdminPage(browser);
     try {
-      await loginAdmin(admin, { manualFallback: !headless }); // ADMIN_MANUAL_CAPTCHA=1 时直接由人输入图片验证码
+      await loginAdmin(admin, { manualFallback: !headless });
     } catch (e) {
       await checkpointShot(admin, testInfo, 'FAIL 后台登录').catch(() => {});
       throw e;
