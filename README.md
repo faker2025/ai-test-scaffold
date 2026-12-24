@@ -156,7 +156,7 @@ ai-test-scaffold/
 | [test-execution/SKILL.md](skills/test-execution/SKILL.md) | `07` | Playwright MCP / api-cli / android-cli 执行用例 → 执行记录 |
 | [qa-test-planner/SKILL.md](skills/qa-test-planner/SKILL.md) | `08` | 测试计划、回归套件、Figma 对照和缺陷整理；手工用例采用可导入 XMind 的层级 Markdown |
 | [scenario-recording/SKILL.md](skills/scenario-recording/SKILL.md) | `09` | 把 codegen 录制整理成场景定义（脱敏、参数化、按检查点切段），按需生成回归脚本 |
-| [qa/SKILL.md](skills/qa/SKILL.md) | — | 草稿。测试团队统一入口 `/qa`：识别意图并转到对应 Skill，线上执行前检查机器并要求确认 |
+| [qa/SKILL.md](skills/qa/SKILL.md) | — | 草稿。测试团队统一入口 `/qa`：识别意图并转到对应 Skill，线上执行前检查账号和机器，场景指令直接执行 |
 | [scenario-run/SKILL.md](skills/scenario-run/SKILL.md) | `10` | 「走一下 xx 流程」：按场景分段执行、检查点判定、失败留基线；或运行回归脚本 |
 
 ### `task-specs/` — 标准化任务工单
