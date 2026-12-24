@@ -43,7 +43,11 @@ export interface AdminLoginOptions {
    * 不做 OCR。也可用环境变量 ADMIN_MANUAL_CAPTCHA=1 打开。默认等 5 分钟。
    */
   manualCaptcha?: boolean;
+  /** 自动识别没成功时改由人输入。只在有窗口时开，无头运行没人能输入 */
+  manualFallback?: boolean;
   manualWaitMs?: number;
+  /** 开始等人输入时调用，用来通知发起人 */
+  onManual?: (text: string) => void | Promise<void>;
 }
 
 export interface AdminLoginResult {
@@ -149,10 +153,13 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   };
   await fillForm();
 
-  if (opts.manualCaptcha ?? process.env.ADMIN_MANUAL_CAPTCHA === '1') {
+  const byHand = async (): Promise<AdminLoginResult> => {
     const waitMs = opts.manualWaitMs ?? 5 * 60 * 1000;
-    await page.locator(ADMIN_SELECTORS.captchaInput).first().focus().catch(() => {});
-    console.log(`[等待] 后台登录：账号密码已填好，请在弹出的窗口里输入图片验证码并点「登录」（最多等 ${Math.round(waitMs / 60000)} 分钟）`);
+    await page.locator(ADMIN_SELECTORS.captchaInput).first().fill('', { timeout: 5_000 }).catch(() => {});
+    await page.locator(ADMIN_SELECTORS.captchaInput).first().focus({ timeout: 5_000 }).catch(() => {});
+    const ask = `[需要人工] 后台登录：账号密码已填好，请在弹出的窗口里输入图片验证码并点「登录」（最多等 ${Math.round(waitMs / 60000)} 分钟）`;
+    console.log(ask);
+    await opts.onManual?.(ask);
     const deadline = Date.now() + waitMs;
     let lastError = '';
     while (!(await isAdminLoggedIn(page))) {
@@ -177,7 +184,8 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     }
     if (opts.storageStatePath !== false) await saveAdminSession(page, opts.storageStatePath ?? DEFAULT_ADMIN_STORAGE);
     return { alreadyLoggedIn: false, attempts: 0 };
-  }
+  };
+  if (opts.manualCaptcha ?? process.env.ADMIN_MANUAL_CAPTCHA === '1') return byHand();
 
   const result = await solveCaptcha({
     image: page.locator(ADMIN_SELECTORS.captchaImage).first(),
@@ -188,9 +196,14 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     beforeAttempt: fillForm,
     maxAttempts: opts.maxAttempts ?? 3,
     ...opts.captcha,
-  }).catch((e: Error) => {
+  }).catch(async (e: Error) => {
     // 后台限制登录这类原因已经写明，不再套「可能原因」的猜测，免得往验证码精度上带
-    if (/限制登录|次数过多|已锁定/.test(e.message)) throw e;
+    if (/限制登录|次数过多|已锁定|稍后再试/.test(e.message)) throw e;
+    // 账号密码不对时，换人输入验证码也登录不了
+    if (opts.manualFallback && !/密码错误|账号不存在/.test(e.message)) {
+      console.log('[提示] 后台验证码自动识别没成功，改由人工输入');
+      return byHand();
+    }
     throw new Error(
       `${e.message}\n可能原因：① 账号密码不对（核对 test-env.toml）；` +
         `② 该环境强制要求动态验证码（在 [${account}] 下加 totp_secret，或加 key_code 固定码）；` +

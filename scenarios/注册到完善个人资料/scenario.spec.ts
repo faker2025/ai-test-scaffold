@@ -343,7 +343,7 @@ test.beforeEach(async () => {
 });
 test.afterEach(() => release?.());
 
-test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo) => {
+test('注册到完善个人资料', async ({ page, browser, headless }, testInfo: TestInfo) => {
   test.setTimeout(20 * 60 * 1000);
   const resume = resumeFrom(process.env);
   const p = makeParams(resume?.username);
@@ -637,7 +637,7 @@ test('注册到完善个人资料', async ({ page, browser }, testInfo: TestInfo
     if (admin) return admin;
     admin = await newAdminPage(browser);
     try {
-      await loginAdmin(admin); // ADMIN_MANUAL_CAPTCHA=1 时由人输入图片验证码
+      await loginAdmin(admin, { manualFallback: !headless }); // ADMIN_MANUAL_CAPTCHA=1 时直接由人输入图片验证码
     } catch (e) {
       await checkpointShot(admin, testInfo, 'FAIL 后台登录').catch(() => {});
       throw e;

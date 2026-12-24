@@ -178,7 +178,7 @@ pip install -r scripts/requirements-ocr.txt   # ddddocr==1.6.1，模型随包分
 python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即可
 ```
 
-- 脚本里直接用 `_lib/admin-login.ts` 的 `loginAdmin(page)`：打开 `admin_url`，已是登录态就跳过；否则填账号密码（`TESTENV_ACCOUNTS_ADMIN_*`）、按需填动态验证码、识别图片验证码后提交，成功保存登录态到 `.playwright-mcp/storage/`（按环境和后台账号分文件，不入库）
+- 脚本里直接用 `_lib/admin-login.ts` 的 `loginAdmin(page)`：打开 `admin_url`，已是登录态就跳过；否则填账号密码（`TESTENV_ACCOUNTS_ADMIN_*`）、按需填动态验证码、识别图片验证码后提交（有窗口时，识别没成功就转人工输入），成功保存登录态到 `.playwright-mcp/storage/`（按环境和后台账号分文件，不入库）
 - 验证码必须识别**页面上当前显示**的那张：`_lib/captcha.ts` 对 `<img>` 截图后识别，**不要**改成按图片地址重新请求（会让这张立即失效）
 - 单独识别一张图：`python scripts/ocr-captcha.py <图片文件>`，从标准输入读：`… | python scripts/ocr-captcha.py --stdin`
 - 换了环境或升级识别库后复核：`CAPTCHA_SELFTEST=1 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/captcha-selftest.spec.ts" --project=pc`（会真实登录一次）

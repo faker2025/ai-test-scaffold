@@ -64,7 +64,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
   const started = localTime();
   const checks = new Map<Visit, Check | string>();
   let release: (() => void) | undefined, mobile: Browser | undefined, pc: Browser | undefined;
-  let ok = false;
+  let ok = false, front = '';
   const note = (text: string) => { notes.push(text); evidence.log('AI 试玩', 'WARN', text); };
   try {
     if (real || process.env.AI_TEST_PRODUCTION) {
@@ -176,14 +176,17 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       if (!sent) for (const v of visits) checks.set(v, v.bets.length ? '前台没看到注单号，没有查后台' : '没有投注');
       const byHand = !checkAdmin;
       checkAdmin &&= sent;
-      await bridge.say('note', '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
-        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byHand && sent ? '。后台待人工核对' : '。没有已确认投出去的注单，不查后台，直接出报告'));
+      front = '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
+        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byHand && sent ? '。后台待人工核对' : '。没有已确认投出去的注单，不查后台，直接出报告');
+      await bridge.say('note', front);
     }
 
     if (checkAdmin) try {
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       const admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
-      await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined });
+      await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined, manualFallback: !headless,
+        // 带上前台结果，避免上一条还没被读走就被盖掉
+        manualWaitMs: 15 * 60_000, onManual: text => bridge.say('note', [front, text].filter(Boolean).join('\n')) });
       const deadline = Date.now() + wait * 60_000;
       let told = '';
       await pollVenues(visits, async visit => {

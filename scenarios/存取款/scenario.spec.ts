@@ -357,7 +357,7 @@ test.beforeEach(async () => {
 });
 test.afterEach(() => release?.());
 
-test('存取款', async ({ page, browser }, testInfo) => {
+test('存取款', async ({ page, browser, headless }, testInfo) => {
   test.setTimeout(30 * 60 * 1000); // 含互转前最多 10 分钟的人工审核等待
   const dryRun = process.env.SCENARIO_DRY_RUN === '1';
   const transferOnly = process.env.SCENARIO_TRANSFER_ONLY === '1';
@@ -659,7 +659,7 @@ test('存取款', async ({ page, browser }, testInfo) => {
     await test.step('后台登录', async () => {
       // 只核对模式：登录态过期时验证码由人手动输入（运行加 --headed），不做 OCR
       try {
-        await loginAdmin(admin, { manualCaptcha: verifyOnly ? true : undefined });
+        await loginAdmin(admin, { manualCaptcha: verifyOnly ? true : undefined, manualFallback: !headless });
       } catch (e) {
         await checkpointShot(admin, testInfo, 'FAIL 后台登录');
         throw e;

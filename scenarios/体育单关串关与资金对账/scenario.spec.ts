@@ -101,7 +101,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       log('PASS', 'CP1-1 ' + env('TESTENV_NAME') + ' 配置与模式校验通过');
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       admin = await pc.newPage({ viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
-      await loginAdmin(admin, { account: 'admin', storageStatePath: false });
+      await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualFallback: !headless });
       expect(await isAdminLoggedIn(admin)).toBe(true);
       if (resume) {
         ledger = await SportsLedger.resume(root, plan.run, member, plan.amount, orders =>

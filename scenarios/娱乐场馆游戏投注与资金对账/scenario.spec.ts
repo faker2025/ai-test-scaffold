@@ -65,7 +65,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
           isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
         await loginMember(h5);
       }
-      await loginAdmin(admin, { account: 'admin', storageStatePath: false });
+      await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualFallback: !headless });
       expect(await isAdminLoggedIn(admin)).toBe(true);
       expect(h5?.context()).not.toBe(admin.context());
       evidence.log('S1', 'PASS', h5 ? '双端登录完成，会员已核实，后台原窗口只读' : '仅登录后台，前台未打开');

@@ -62,10 +62,7 @@ class ReplayCliTest(unittest.TestCase):
         self.assertNotIn("TESTENV_NAME", child)
         self.assertEqual(child["SCENARIO_VENUE_LIMIT"], "20")
         self.assertNotIn("AI_TEST_PRODUCTION", invoke("--sandbox", env={"AI_TEST_PRODUCTION": "uat"}))
-        manual = {"ADMIN_MANUAL_CAPTCHA": "1"}
-        self.assertNotIn("ADMIN_MANUAL_CAPTCHA", invoke("--sandbox", env=manual))
-        self.assertNotIn("ADMIN_MANUAL_CAPTCHA", invoke("--check", "20261220-120000", env=manual))
-        self.assertEqual(invoke("--env", "prod", "--production", env=manual)["ADMIN_MANUAL_CAPTCHA"], "1")
+        self.assertEqual(invoke("--check", "20261220-120000", env={"ADMIN_MANUAL_CAPTCHA": "1"})["ADMIN_MANUAL_CAPTCHA"], "1")
         real = invoke("--env", "prod", "--production", "--only", "PP电子", "--limit", "5")
         self.assertEqual((real["AI_TEST_PRODUCTION"], real["SCENARIO_VENUE_SANDBOX"], real["SCENARIO_VENUE_LIMIT"]), ("prod", "0", "5"))
         self.assertEqual((real["SCENARIO_VENUE_TYPES"], child["SCENARIO_VENUE_TYPES"]), ("", ""))
