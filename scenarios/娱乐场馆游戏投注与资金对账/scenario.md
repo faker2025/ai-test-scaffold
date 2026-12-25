@@ -81,7 +81,7 @@
 
 `python scripts/venue-ai.py start --env prod --production --limit 5`
 
-- 生产环境在账号文件里写好 `production = true`、`h5_url`、`admin_url`、`venues` 和测试会员（含令牌密钥），格式见 [test-env.example.toml](../../test-env.example.toml)。账号由本人或管理员直接写在执行机器上，不经过 Slack
+- 生产环境在账号文件里写好 `production = true`、`h5_url`、`admin_url`、`venues` 和测试会员（含令牌密钥），格式见 [test-env.example.toml](../../test-env.example.toml)。会员由本人或管理员直接写在执行机器上，或由本人私聊机器人用 `/qa 存账号 生产 会员 …` 保存；后台账号不经过 Slack
 - 不写范围时，体育、电竞、彩票、真人、电子各随机一个场馆、一个游戏，共 5 笔。指定类型、场馆、游戏的写法见上表，`--only` 不限于已登记的场馆
 - `venues` 至少写一个已登记的场馆（如 PP电子），用来确认钱包页已加载
 - 笔数、上限和其他环境一样。发起人在指令里写明「生产」即为授权，不用逐轮确认

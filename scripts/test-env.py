@@ -26,7 +26,8 @@ AI 在 browser_type / browser_fill_form 中填写密钥名，Playwright MCP 自�
 账号：[<环境>.accounts.<账号键>] 可配置任意多个，可选 site（登录地址键，PC / H5 共用的账号写成列表）、desc（权限说明）；
 show 按账号分组输出，账号键即 Playwright 的 isolatedContext 名，多个账号可同时在线、互不串登录态。
 
-标记 production = true 的环境拒绝使用，只有 venue-ai.py --production 能用（它设置 AI_TEST_PRODUCTION=<环境名>）。需要 Python 3.11+。
+标记 production = true 的环境拒绝使用，只有 venue-ai.py --production 能用（它设置 AI_TEST_PRODUCTION=<环境名>）；
+设了同一变量时 save-account cash_user 可保存生产测试会员，后台和其他账号仍拒绝。需要 Python 3.11+。
 """
 
 from __future__ import annotations
@@ -696,7 +697,11 @@ def cmd_save_account(args: list[str]) -> int:
         raise TestEnvError("totp_secret 不是有效的 Base32 密钥或 otpauth 链接（只含字母 A-Z 和数字 2-7，不是 6 位动态码）") from None
 
     path, source = account_source()
-    env_name, _env = load_env(source)  # 同时拒绝生产环境
+    # 生产只收默认会员，且须用 AI_TEST_PRODUCTION 写明，后台等其他账号仍拒绝
+    member = role == PAYER and not copy
+    env_name, env = load_env(source, allow_production=member)
+    if env.get("production") is True and not (env.get("h5_url") and env.get("admin_url")):
+        raise TestEnvError(f"环境 {env_name} 还没写好 h5_url 和 admin_url，先在账号文件里配置，再存会员")
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
     # 同目录临时文件再替换，中断时不会留下半份配置；mkstemp 在 macOS / Linux 上默认仅本人可读
@@ -709,7 +714,7 @@ def cmd_save_account(args: list[str]) -> int:
         Path(tmp).unlink(missing_ok=True)
         raise
     # 从文件重新读一遍，确认下次执行一定读得到
-    again = (load_env(path)[1].get("accounts") or {}).get(role, {})
+    again = (load_env(path, allow_production=member)[1].get("accounts") or {}).get(role, {})
     if any(again.get(k) != v for k, v in fields.items()):
         raise TestEnvError(f"写入 {path.name} 后回读不一致，请重新存一次")
     print(f"[OK] 已保存并回读确认，文件 {path.name}：环境 {env_name}，账号键 {role}，字段 {'、'.join(k for k in ACCOUNT_FIELDS if k in fields)}（不显示值）")

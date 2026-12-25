@@ -95,6 +95,25 @@ class SaveAccountTest(unittest.TestCase):
             self.assertEqual(self.tool("playwright-secrets", env="prod")[0], 1)
             self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="prod")[0], 1)
 
+    def test_production_accepts_only_the_default_member(self):
+        save = lambda role="cash_user", *a, env="prod": self.tool("save-account", role, *a, data=OWEN, env=env)
+        with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
+            self.assertIn("还没写好 h5_url", save()[1])
+            self.assertFalse((self.dir / "owen.toml").exists())
+            (self.dir / "base.toml").write_text(BASE + 'h5_url = "https://h5.example.test"\nadmin_url = "https://admin.example.test"\n', encoding="utf-8")
+            code, out = save()
+            self.assertEqual(code, 0, out)
+            for secret in (OWEN["password"], "JBSWY3DPEHPK3PXP", "mock_owen"):
+                self.assertNotIn(secret, out)
+            for refused in (save("admin"), save("user"), save("m_backup"), save("cash_user", "--from", "mock_owen")):
+                self.assertEqual(refused[0], 1)
+                self.assertIn("production", refused[1])
+        saved = tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))
+        self.assertEqual(saved["prod"]["accounts"], {"cash_user": {**OWEN, "totp_secret": "JBSWY3DPEHPK3PXP"}})
+        self.assertNotIn("cash_user", saved["uat"]["accounts"])
+        with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):  # 没写明生产时照旧拒绝
+            self.assertEqual(save()[0], 1)
+
     def test_template_is_never_read_as_personal_file(self):
         self.assertIn("回读确认", self.tool("save-account", "admin", data=OWEN)[1])
         with patch.dict(os.environ, {"AI_TEST_ACCOUNTS_DIR": str(self.dir)}):
