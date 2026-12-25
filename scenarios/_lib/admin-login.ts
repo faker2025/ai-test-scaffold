@@ -49,8 +49,6 @@ export interface AdminLoginOptions {
   manualWaitMs?: number;
   /** 开始等人输入时调用，用来通知发起人 */
   onManual?: (text: string) => void | Promise<void>;
-  /** 把验证码图交给人看，返回人回复的字符。只给 test-env.py admin-login 用 */
-  askCaptcha?: (png: Buffer) => Promise<string>;
 }
 
 export interface AdminLoginResult {
@@ -209,8 +207,8 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     console.log('[后台登录] 复用有效登录态，未调用 OCR');
     return { alreadyLoggedIn: true, attempts: 0 };
   }
-  if (sessionOnly() && !opts.askCaptcha && !opts.manualCaptcha) {
-    throw new Error('[阻塞] 后台登录状态无效或已过期。先运行 python scripts/test-env.py admin-login，由发起人看图输入验证码');
+  if (sessionOnly() && !opts.manualCaptcha) {
+    throw new Error('[阻塞] 后台登录状态无效或已过期。请发起人自己登录后台，再私聊发送「/qa 存后台登录」加 Cookie');
   }
   await waitLoginForm(page);
   stopOnLoginError((await readLoginError(page)) ?? '');
@@ -268,8 +266,7 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   };
   if (manual) return byHand('本次为人工验证，未调用 OCR');
 
-  const ask = opts.askCaptcha;
-  if (!ask) console.log('[后台登录] 准备自动识别登录图片' +
+  console.log('[后台登录] 准备自动识别登录图片' +
     (autoFirst && process.env.ADMIN_MANUAL_CAPTCHA === '1' ? '，测试环境已忽略遗留人工开关' : ''));
   const result = await solveCaptcha({
     image: page.locator(ADMIN_SELECTORS.captchaImage).first(),
@@ -278,13 +275,10 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     isSolved: () => isAdminLoggedIn(page),
     readErrorText: () => readLoginError(page),
     beforeAttempt: fillForm,
-    // 等人回复要几分钟，动态码可能已过期，提交前重填
-    ask: ask && (async png => { const text = await ask(png); await fillForm(); return text; }),
     maxAttempts: opts.maxAttempts ?? 3,
     ...opts.captcha,
   }).catch(async (e: Error) => {
     stopOnLoginError(e.message);
-    if (ask) throw e;
     const reason = 'OCR 自动登录未通过（' + ocrFailure(e) + '）';
     console.log('[后台登录] ' + reason);
     if (opts.manualFallback === undefined) throw new Error(reason);
@@ -292,7 +286,7 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   });
 
   if ('alreadyLoggedIn' in result) return result; // 人工分支已按需保存登录态
-  console.log(`[后台登录] ${ask ? '看图' : 'OCR '}登录成功，第 ${result.attempts} 次尝试通过`);
+  console.log(`[后台登录] OCR 登录成功，第 ${result.attempts} 次尝试通过`);
   if (opts.storageStatePath !== false) {
     await saveAdminSession(page, opts.storageStatePath ?? DEFAULT_ADMIN_STORAGE);
   }

@@ -1,6 +1,6 @@
 // 后台登录离线自测：页面与表单提交全部本机拦截，不连任何环境。
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -141,27 +141,11 @@ test('生产人工入口不可见时不进入人工等待', async ({ page }) => 
     .rejects.toThrow('没有已确认可接管');
 });
 
-test('看图回复：不对就换图再问，不调用 OCR，生产不可用', async ({ page }) => {
-  const replies = ['bad', 'ok'], seen: number[] = [];
-  const askCaptcha = async (png: Buffer) => { seen.push(png.length); return replies.shift()!; };
-  await page.route(url, route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<form method="get" action="/try">
-    <input id="loginName"><input id="password"><input id="code" name="code"><img alt="验证码" onclick="this.src=this.src.split('#')[0]+'#'+Math.random()" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='30'/>">
-    <button type="submit">登录</button></form>` }));
-  await page.route('**/try?*', route => route.request().url().includes('code=ok')
-    ? route.fulfill({ contentType: 'text/html', body: '<p class="dl-title"></p>' }) : route.fulfill({ status: 302, headers: { location: url } }));
-  expect(await loginAdmin(page, { ...broken, askCaptcha })).toEqual({ alreadyLoggedIn: false, attempts: 2 });
-  expect(seen).toHaveLength(2);
-  expect(Math.min(...seen)).toBeGreaterThan(0);
-  process.env.TESTENV_PRODUCTION = 'true';
-  await expect(loginAdmin(page, { ...broken, askCaptcha })).rejects.toThrow('生产后台禁止自动识别');
-  expect(adminSession(__filename)).toEqual({});
-});
-
 test('团队机器只用登录好的状态：失效就停，不识别也不等人工', async ({ page }, info) => {
   process.env.ADMIN_SESSION_ONLY = '1';
   expect(() => preflightAdminOcr({ ...broken, manualFallback: false })).not.toThrow();
   const asked: string[] = [];
-  await expect(loginAdmin(page, { ...broken, manualFallback: true, onManual: human(page, asked) })).rejects.toThrow('admin-login');
+  await expect(loginAdmin(page, { ...broken, manualFallback: true, onManual: human(page, asked) })).rejects.toThrow('存后台登录');
   expect(asked).toHaveLength(0);
   const file = info.outputPath('session.json');
   expect(adminSession(file)).toEqual({});
@@ -169,55 +153,45 @@ test('团队机器只用登录好的状态：失效就停，不识别也不等�
   expect(adminSession(file)).toEqual({});
   writeFileSync(file, '{"cookies":[],"origins":[]}');
   expect(adminSession(file)).toEqual({ storageState: file });
+  process.env.TESTENV_PRODUCTION = 'true';
+  expect(adminSession(file)).toEqual({});
 });
 
-test('命令行发图、收回复、登录并保存，换进程后直接复用', async ({}, info) => {
+test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，不提交登录表单', async ({}, info) => {
   test.setTimeout(120_000);
-  const form = `<form method="post"><input id="loginName"><input id="password" type="password"><input id="code" name="code">
-    <img alt="验证码" src="/img"><button type="submit">登录</button></form>`;
   let posts = 0;
   const server = createServer((req, res) => {
-    if (req.url!.startsWith('/img')) return void res.setHeader('content-type', 'image/svg+xml').end('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"/>');
+    if (req.method === 'POST') posts++;
     res.setHeader('content-type', 'text/html; charset=utf-8');
-    if (req.method !== 'POST') return void res.end(/who=admin/.test(req.headers.cookie ?? '') ? '<p class="dl-title">后台</p>' : form);
-    let body = '';
-    req.on('data', d => body += d).on('end', () => {
-      posts++;
-      if (body !== 'code=Ab12') return res.end(form + '验证码错误');
-      res.setHeader('set-cookie', 'who=admin');
-      res.end('<p class="dl-title">后台</p>');
-    });
+    res.end(/JSESSIONID=good-1/.test(req.headers.cookie ?? '') ? '<p class="dl-title">后台</p>' : '<input id="loginName"><input id="password"><input id="code">');
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts');
-  const py = process.env.PYTHON ?? 'python';
+  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts'), py = process.env.PYTHON ?? 'python';
+  mkdirSync(accounts, { recursive: true });
   const conf = `[uat]\nadmin_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/"\n[uat.accounts.admin]\nusername = "mock_cli"\npassword = "mock"\n`;
+  for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
+  const env = { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1' };
+  // 异步运行，服务器在本进程里，不能卡住
+  const run = (cmd: string, input = '') => new Promise<string>(r => {
+    let out = '';
+    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('run')], { cwd: root, env });
+    for (const s of [child.stdout, child.stderr]) s.on('data', d => out += d);
+    child.on('close', () => r(out));
+    child.stdin.end(input);
+  });
+  const saved = () => existsSync(path.join(accounts, '.sessions')) ? readdirSync(path.join(accounts, '.sessions')) : [];
   try {
-    spawnSync(py, ['-c', 'import os,sys;os.makedirs(sys.argv[1])', accounts]);
-    for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
-    const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
-    const cli = { cwd: root, env: { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1' } };
-    const login = () => new Promise<number | null>(r => spawn(py, ['scripts/test-env.py', 'admin-login', '--output', info.outputPath('run')], { ...cli, stdio: 'ignore' }).on('close', r));
-    // 异步运行，服务器在本进程里，不能卡住
-    const code = (...args: string[]) => new Promise<string>(r => {
-      let out = '';
-      spawn(py, ['scripts/test-env.py', 'admin-code', ...args], cli).on('close', () => r(out)).stdout.on('data', d => out += d);
-    });
-    rmSync(path.join(root, '.playwright-mcp/admin-login'), { recursive: true, force: true });
-    const first = login();
-    const image = /回复：(.+\.png)/.exec(await code())![1].trim();
-    expect(existsSync(image)).toBe(true);
-    expect(await code('有空格 1')).toContain('没有提交');
-    expect(await code('zzzz')).toContain('上一次没通过');
-    expect(existsSync(image)).toBe(false); // 用过的图不留
-    const ok = await code('Ab12');
-    expect(ok).toContain('[OK] 后台登录成功');
-    expect(ok).not.toContain('Ab12');
-    expect(await first).toBe(0);
-    expect(readdirSync(path.join(accounts, '.sessions'))).toEqual([expect.stringMatching(/^admin-uat-[0-9a-f]{8}\.json$/)]);
-    expect(await login()).toBe(0);
-    expect(await code()).toContain('登录状态有效');
-    expect(posts).toBe(2);
+    expect(await run('save-admin-cookie', '格式不对')).toContain('没有保存');
+    expect(await run('save-admin-cookie', 'JSESSIONID=stale-9')).toContain('没有保存');
+    expect(saved()).toEqual([]);
+    const ok = await run('save-admin-cookie', 'Cookie: lang=zh; JSESSIONID=good-1\n');
+    expect(ok).toContain('[OK] 已保存');
+    expect(ok).not.toContain('good-1');
+    expect(saved()).toEqual([expect.stringMatching(/^admin-uat-[0-9a-f]{8}\.json$/)]);
+    expect(await run('save-admin-cookie', 'JSESSIONID=stale-9')).toContain('没有保存');
+    expect(await run('check-admin-session')).toContain('[OK] 后台登录状态可用');
+    expect(posts).toBe(0);
   } finally {
     server.closeAllConnections();
     server.close();
