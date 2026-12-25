@@ -1,8 +1,8 @@
 // 仅使用离线页面、合成数据和本机脱敏截图。不要在此文件加载用户配置。
 import { test, expect } from '@playwright/test';
-import { Journal, amounts, describe, planFrom, playOnce, ledgerRoot, localDay, localTime, ownerId, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { Journal, amounts, describe, planFrom, playOnce, ledgerRoot, localDay, localTime, ownerId, BrokenRound } from '../娱乐场馆游戏投注与资金对账/run';
 import { lockPort, lockRun } from './run-lock';
-import { openSession } from '../娱乐场馆游戏投注与资金对账/session';
+import { oldRounds, openSession } from '../娱乐场馆游戏投注与资金对账/session';
 import { SportsLedger } from '../体育单关串关与资金对账/ledger';
 import { verifyOrders } from '../娱乐场馆游戏投注与资金对账/verify';
 import { matchOrders, orderDays } from '../娱乐场馆游戏投注与资金对账/admin';
@@ -98,25 +98,30 @@ test('占用登记跨进程生效，持有进程被强制结束后自动释放',
   (await lockRun(['mock']))();
 });
 
-test('体育未核流水拦截场馆，提示准确查单命令，不创建场馆流水', async ({}, info) => {
+test('以往体育轮次没核清只提醒，不拦场馆新轮次，流水损坏才停止', async ({}, info) => {
   const root = info.outputPath('sports-block');
   const ledger = SportsLedger.create(join(root, 'sports-runs'), '20261216-09', 'mock');
   ledger.begin({ provider: 'OP', kind: 'single', amount: 10, legs: [{ home: '模拟甲', away: '模拟乙', odds: '1.85' }] }, 50);
   ledger.accept(40);
-  await expect(openSession(plan(), root, 'mock', 'mock-admin')).rejects.toThrow(/npm run scenario:sports -- --check 20261216-09/);
-  expect(existsSync(join(root, 'venue-runs'))).toBe(false);
-  expect(() => new UnresolvedRound('20261301-01', '体育单关串关未核流水')).toThrow(/轮次号异常/);
+  const session = await openSession(plan(), root, 'mock', 'mock-admin');
+  session.release();
+  expect(session.notice).toMatch(/不影响本轮.*体育单关串关与资金对账 20261216-09/);
+  expect(oldRounds(root, 'mock', '20261216-09')).toBe('');
+  expect(oldRounds(root, 'other')).toBe('');
+  appendFileSync(join(root, 'sports-runs', '20261216-09.jsonl'), '损坏');
+  await expect(openSession(plan({ SCENARIO_VENUE_RUN: '20261216-07' }), root, 'mock', 'mock-admin')).rejects.toThrow(/损坏/);
+  expect(existsSync(join(root, 'venue-runs', '20261216-07'))).toBe(false);
+  expect(() => new BrokenRound('20261301-01', '流水损坏或归属不明')).toThrow(/轮次号异常/);
   const unlock = await lockRun(['mock']);
   unlock();
 });
 
-test('S5 钱包已清但 S6 超时，两个场景都必须等原单核齐，重查幂等', async ({ page }, info) => {
+test('S5 钱包已清但 S6 超时，原单仍记未核齐但不拦新轮次，重查幂等', async ({ page }, info) => {
   const root = info.outputPath('orders'), venue = 'OP体育';
   const p = plan({ SCENARIO_VENUE_ONLY: venue });
   const j = Journal.open(root, p, 'mock');
   const read = () => Journal.open(root, { ...p, mode: 'check' }, 'mock');
-  const history = () => Journal.assertHistoryClear(root, 'mock');
-  const next = () => Journal.open(root, { ...p, run: '20261216-07' }, 'mock');
+  const history = () => Journal.histories(root, 'mock');
   j.enter(venue);
   for (const before of [100, 90]) {
     await playOnce(p, j, { venue, page, shot: async () => {} }, async c => {
@@ -132,8 +137,8 @@ test('S5 钱包已清但 S6 超时，两个场景都必须等原单核齐，重�
   expect(() => j.confirmOrders(venue, partial)).toThrow(/未逐笔核齐/);
   expect(read().outstanding).toEqual([]);
   expect(read().unverifiedOrders).toHaveLength(2);
-  expect(next).toThrow(/npm run scenario:venues -- --check 20261216-06/);
-  expect(history).toThrow(/后台注单未核齐/);
+  Journal.open(root, { ...p, run: '20261216-07' }, 'mock');
+  expect(history()[0].unverifiedOrders).toHaveLength(2);
   const check = read();
   expect(check.confirmOrders(venue, matched(check.attempts))).toBe(2);
   const again = read();
@@ -141,8 +146,7 @@ test('S5 钱包已清但 S6 超时，两个场景都必须等原单核齐，重�
   expect(again.confirmOrders(venue, matched(again.attempts))).toBe(0);
   const file = join(j.folder, 'events.jsonl');
   expect(readFileSync(file, 'utf8').match(/"action":"verified"/g)).toHaveLength(1);
-  expect(history).not.toThrow();
-  expect(next).not.toThrow();
+  expect(history()[0].unverifiedOrders).toEqual([]);
   appendFileSync(file, JSON.stringify({ action: 'verified', venue, indices: [0], at: Date.now() }) + '\n');
   expect(history).toThrow(/核单凭证/);
 });
@@ -164,12 +168,11 @@ test('同轮多个场馆独立核单，重启后不能用前一场的结果放�
   const restored = Journal.open(root, { ...p, mode: 'check' }, 'mock');
   expect(restored.unverifiedOrders.map(a => a.venue)).toEqual(['OP电竞']);
   expect(() => restored.confirmOrders('OP电竞', matched([restored.attempts[0]]))).toThrow(/未逐笔核齐/);
-  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/后台注单未核齐/);
   expect(restored.confirmOrders('OP电竞', matched([restored.attempts[1]]))).toBe(1);
-  expect(() => Journal.assertHistoryClear(root, 'mock')).not.toThrow();
+  expect(Journal.histories(root, 'mock')[0].unverifiedOrders).toEqual([]);
 });
 
-test('不填写授权也能只读，写模式拒绝超限、其他环境、未决历史与重复场馆', () => {
+test('不填写授权也能只读，写模式拒绝超限、其他环境与重复场馆', () => {
   expect(planFrom({}).mode).toBe('preview');
   expect(plan({ SCENARIO_VENUE_MODE: 'review', SCENARIO_VENUE_RUN: '', SCENARIO_VENUE_SANDBOX: '0' }).run).toBe('2026-12-16');
   for (const bad of [
@@ -221,7 +224,8 @@ test('同一钱包互斥，先记流水再操作。中断、复用轮次、重�
   expect(clicks).toBe(4);
   expect(read().attempts.map(a => a.status)).toEqual(['accepted', 'pending']);
   expect(() => Journal.open(root, p, 'mock')).toThrow(/已经使用/);
-  expect(() => Journal.open(root, { ...p, run: '20261216-07' }, 'mock')).toThrow(/未决/);
+  expect(Journal.open(root, { ...p, run: '20261216-07' }, 'mock').attempts).toEqual([]);
+  expect(read().attempts[1].status).toBe('pending');
   expect(() => Journal.open(root, { ...p, mode: 'check' }, 'other')).toThrow(/不符/);
 });
 
@@ -264,18 +268,18 @@ test('按会员隔离历史，原会员仍受保护，旧版人工凭证可读�
   const p = plan();
   const first = Journal.open(root, p, ' TestA ');
   first.enter('OP彩票');
-  expect(Journal.assertHistoryClear(root, 'testa')).toHaveLength(1);
+  expect(Journal.histories(root, 'testa')).toHaveLength(1);
   expect(() => Journal.open(root, { ...p, mode: 'check' }, 'TestB')).toThrow(/会员/);
-  expect(Journal.assertHistoryClear(root, 'testb')).toEqual([]);
+  expect(Journal.histories(root, 'testb')).toEqual([]);
   const second = Journal.open(root, { ...p, run: '20261216-07' }, 'TestB');
   second.enter('OP彩票');
   second.reconciled('OP彩票', { opening: 0, closing: 0.34 });
   appendFileSync(join(first.folder, 'wallet.jsonl'), JSON.stringify({ action: 'manual', venue: 'OP彩票', at: Date.now() }) + '\n');
-  expect(Journal.assertHistoryClear(root, 'testa')).toHaveLength(1);
+  expect(Journal.histories(root, 'testa')).toHaveLength(1);
   const third = Journal.open(root, { ...p, run: '20261216-08' }, 'TestA');
   expect(third.previousTail('OP彩票')).toBeUndefined();
   writeFileSync(join(first.folder, 'plan.json'), JSON.stringify({ ...first.header, owner: 'invalid' }));
-  expect(() => Journal.assertHistoryClear(root, 'testb')).toThrow(/20261216-06.*归属不明/);
+  expect(() => Journal.histories(root, 'testb')).toThrow(/20261216-06.*归属不明/);
 });
 
 test('钱包登记强制原轮次、独立证据、非投注模式', () => {
@@ -494,7 +498,7 @@ test('PP 两转都不查后台，统一查单后补记派彩，缺单或同额�
   }, { incoming: 100 });
   expect(second).toMatchObject({ status: 'accepted', before: 97, after: 95 });
   expect(read().attempts.map(a => a.payout)).toEqual([undefined, undefined]);
-  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
+  expect(Journal.histories(root, 'mock')[0].unverifiedOrders).toHaveLength(2);
 
   const check = read();
   const rows: [number, string, string][] = [[second.at, 'T00002', '1.45'], [first.at, 'T00001', '1.60']];
@@ -551,6 +555,34 @@ test('PP 进场余额差 1 元以上零点击，多扣 1 元以上留待核并�
   }
 });
 
+test('PP 待核单后台唯一匹配时自动结案，缺前台回执也可以，多笔或没查到仍待核', async ({}, info) => {
+  const p = plan({ SCENARIO_VENUE_ONLY: 'PP电子' });
+  for (const receipt of [true, false]) {
+    const base = info.outputPath('pp-settle-' + receipt), root = join(base, 'venue-runs');
+    const j = Journal.open(root, p, 'mock');
+    j.enter('PP电子');
+    const a: Attempt = { venue: 'PP电子', at: Date.now(), amount: 4, event: '小丑珠宝', status: 'pending' };
+    j.record('submit', 0, a);
+    if (receipt) j.record('observe', 0, { ...a, before: 100, after: 97 });
+    expect(oldRounds(base, 'mock')).toContain('20261216-06（PP电子 1 笔）');
+    const read = () => Journal.open(root, { ...p, mode: 'check' }, 'mock');
+    const check = read();
+    const pending = check.settleable('PP电子')!;
+    expect(ordersVerified([pending], matched([]), pending)).toBe(false);
+    for (const rows of [[[a.at - 3600_000, 'T00001', '1']], [[a.at, 'T00001', '1'], [a.at + 1000, 'T00002', '1']]] as [number, string, string][][]) {
+      expect(() => check.settle('PP电子', slotRows([pending], rows))).toThrow(/核齐/);
+    }
+    expect(() => check.settle('PP电子', matched([pending]))).toThrow(/派彩/);
+    expect(read().attempts[0].status).toBe('pending');
+    check.settle('PP电子', slotRows([pending], [[a.at, 'T00001', '1.60']]));
+    check.checkedWallet('PP电子');
+    expect(read().attempts[0]).toMatchObject({ status: 'accepted', payout: 1.6 });
+    expect(oldRounds(base, 'mock')).toBe('');
+    expect(read().unverifiedOrders).toEqual([]);
+    expect(read().outstanding).toEqual([]);
+  }
+});
+
 test('没有派彩字段的旧流水可以核单和回读', async ({}, info) => {
   const p = plan({ SCENARIO_VENUE_ONLY: 'EB真人' }), root = info.outputPath('no-payout');
   const j = Journal.open(root, p, 'mock');
@@ -604,7 +636,7 @@ test('体育投注时不查后台，统一查单时核价。回执价差停在�
       if (priced) expect(confirm()).toBe(1);
       else {
         expect(confirm).toThrow(/赔率/);
-        expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
+        expect(Journal.histories(root, 'mock')[0].unverifiedOrders).toHaveLength(1);
       }
     } else {
       await expect(execute()).rejects.toThrow(/赔率/);
@@ -652,7 +684,7 @@ test('投注时后台没查到的体育、电竞单，补查唯一匹配且赔�
     expect(read.attempts[0].after).toBe(receipt ? 98 : undefined);
     expect(read.unverifiedOrders).toEqual([]);
     expect(read.outstanding).toEqual([]);
-    expect(Journal.assertHistoryClear(root, 'mock')).toHaveLength(1);
+    expect(Journal.histories(root, 'mock')).toHaveLength(1);
   }
 });
 
@@ -677,7 +709,7 @@ test('一场有待核单时，收回余额后继续投下一场，核单后各�
   j.reconciled('OP体育');
   const check = Journal.open(root, { ...p, mode: 'check' }, 'mock');
   expect(check.outstanding.map(([venue]) => venue)).toEqual(['OP电竞']);
-  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未决/);
+  expect(Journal.histories(root, 'mock')[0].settleable('OP电竞')).toBeDefined();
   const rows = (a: Attempt) => ({ ...matched([a]), oddsChecks: new Map([[a, { backend: 2 }]]) });
   check.settle('OP电竞', rows(check.settleable('OP电竞')!));
   check.checkedWallet('OP电竞');
@@ -685,7 +717,7 @@ test('一场有待核单时，收回余额后继续投下一场，核单后各�
   const read = Journal.open(root, { ...p, mode: 'check' }, 'mock');
   expect(read.attempts.map(a => a.status)).toEqual(['accepted', 'accepted']);
   expect(read.outstanding).toEqual([]);
-  expect(Journal.assertHistoryClear(root, 'mock')).toHaveLength(1);
+  expect(Journal.histories(root, 'mock')).toHaveLength(1);
 });
 
 test('最新或任意赔率下本金固定，价格变化或手势结果不明只保留一次待核，流水重启后仍受保护', async ({ page }, info) => {
@@ -755,13 +787,12 @@ test('汇总查单才出现价差时可凭证据单独核实已受理单，不�
   expect(() => check.resolve(resolution, candidate, matched([candidate]))).toThrow(/核价异常/);
   expect(() => check.resolve(resolution, candidate, { ...matched([]), ...rows })).toThrow(/后台/);
   check.resolve(resolution, candidate, { ...matched([candidate]), ...rows });
-  expect(() => Journal.assertHistoryClear(root, 'mock')).toThrow(/未核齐/);
   const next = read();
   expect(next.attempts.map(a => a.status)).toEqual(['booked', 'accepted']);
   expect(next.outstanding).toEqual([]);
   expect(next.confirmOrders(venue, { ...matched(next.attempts), oddsChecks: new Map([[next.attempts[1], {}]]) })).toBe(1);
   expect(() => read().candidate({ ...resolution, index: 1, ticket: 'TEST12' })).toThrow(/已核实/);
-  expect(() => Journal.assertHistoryClear(root, 'mock')).not.toThrow();
+  expect(read().unverifiedOrders).toEqual([]);
 });
 
 test('公告、支付密码、微软令牌、只读开关及钱包基线', async ({ page }) => checkWallet(page));

@@ -115,7 +115,7 @@ python scripts/test-env.py playwright-secrets
 
 执行前用 `python scripts/test-env.py check-accounts <场景名>` 检查账号是否配齐，缺少时会列出缺哪些、怎么配。
 
-所有人的 `ledger_dir` 必须相同，轮次号共用，别人用过的编号会被拒绝。未核轮次只拦同一会员，不影响其他人。
+所有人的 `ledger_dir` 必须相同，轮次号共用，别人用过的编号会被拒绝。以往轮次没核清只提醒同一会员，不拦新轮次。
 
 Playwright MCP 的 `mcp-refresh` 会停掉本机所有旧的 Playwright MCP 进程，多人共用机器时跑脚本改用 `playwright-secrets`。由 AI 操作浏览器执行用例时，仍须一个人跑完再换下一个。
 

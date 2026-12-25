@@ -7,7 +7,7 @@ import { env } from '../_lib/testenv';
 import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, recoverAll, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
-import { amounts, describe, type Journal, ledgerRoot, localDay, localTime, planFrom, playOnce, requireSafe, UnresolvedRound } from './run';
+import { amounts, describe, type Journal, ledgerRoot, localDay, localTime, planFrom, playOnce, requireSafe } from './run';
 import { pollVenues, reviewDeadline, verify } from './verify';
 import { isSports } from './accounting';
 import { needsQuery, switchStatus, type Matches } from './review';
@@ -16,6 +16,7 @@ import { playLive, prepareF08 } from './live';
 import { playSports, prepareSports } from './sports';
 import { playSlots } from './slots';
 import { Evidence, frontSummary, safeReason } from './evidence';
+import { noBets, reportMeta } from '../_lib/final-report';
 import { openSession, preflight } from './session';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
@@ -47,8 +48,13 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       preflight();
       requireSafe(!info.retry && !info.repeatEachIndex && info.config.workers === 1 &&
         info.project.repeatEach === 1, '禁止重复或并行运行');
-      ({ journal, release } = await openSession(plan, ledgerRoot(process.env),
+      let notice = '';
+      ({ journal, release, notice } = await openSession(plan, ledgerRoot(process.env),
         env('TESTENV_ACCOUNTS_CASH_USER_USERNAME'), env('TESTENV_ACCOUNTS_ADMIN_USERNAME')));
+      if (notice) {
+        evidence.log('S1', '观察', notice);
+        reportMeta(info, { notice });
+      }
       if (journal) {
         if (plan.resolution) candidate = journal.candidate(plan.resolution);
         plan.only = journal.header.only;
@@ -233,7 +239,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
           if (rows === 'retry') return 'retry';
           if (rows && pending) {
             journal!.settle(job.venue, rows);
-            evidence.log('S6 ' + job.venue, '观察', '待核的一笔' + (pending.before === undefined ? '没有前台回执，' : '') + '后台唯一匹配且赔率一致，已自动结案');
+            evidence.log('S6 ' + job.venue, '观察', '待核的一笔' + (pending.before === undefined ? '没有前台回执，' : '') + '后台唯一匹配' + (pending.previewOdds === undefined ? '' : '且赔率一致') + '，已自动结案');
           } else if (rows && journal && !priceReview) {
             const saved = journal.confirmOrders(job.venue, rows);
             if (saved) evidence.log('S6 ' + job.venue, '观察', '本机已记录 ' + saved + ' 笔受理单的后台核实结果');
@@ -289,6 +295,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
     try {
       await mobile?.close().catch(() => {});
       await pc?.close().catch(() => {});
+      if (write && !journal?.attempts.some(needsQuery)) reportMeta(info, { next: noBets });
       await evidence.finish(journal?.attempts ?? []);
     } finally {
       release?.();

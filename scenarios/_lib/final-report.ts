@@ -12,7 +12,9 @@ import { redact } from './redact-reporter';
 export type Status = 'PASS' | 'FAIL' | '未确认' | 'BLOCKED' | '未核单' | 'SKIP' | '未执行';
 /** match 用来把截图名、报错和步骤归到这一行，默认按段号认，如 S5 认「CP5-2 …」「FAIL S5」 */
 type Row = { id: string; name: string; expected: string; match?: string; status?: Status; actual?: string };
-type Meta = { mode?: string; account?: string; run?: string; next?: string };
+type Meta = { mode?: string; account?: string; run?: string; next?: string; notice?: string };
+/** 一笔都没投出时的下一步 */
+export const noBets = '本轮没有产生注单。先处理上面的问题，再重新发起，不用查单';
 type Problem = { level: 'FAIL' | '未确认' | 'BLOCKED' | '告警'; text: string };
 
 const TYPE = '最终报告数据';
@@ -121,6 +123,7 @@ export function buildReport(d: RunData): { result: string; text: string; html: (
     }),
     ...(others.length ? ['', '其他问题', ...others.map(t => `• ${t}`)] : []),
     ...(next ? ['', `👉 下一步：${next}`] : []),
+    ...(meta.notice ? ['', `📌 提醒：${meta.notice}`] : []),
     '', when, version,
   ].join('\n');
 
@@ -139,7 +142,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0}dt{color:#6
 .shots{display:flex;flex-wrap:wrap;gap:12px}figure{margin:12px 0 0;max-width:100%}img{height:220px;max-width:100%;object-fit:cover;object-position:top;border:1px solid #dde3e9;border-radius:6px;cursor:zoom-in}img.big{height:auto;cursor:zoom-out}figcaption{font-size:12px;color:#66737f}
 </style><main>
 <section class="top ${tone(result)}"><h1>${esc(d.title)} <span class="tag ${tone(result)}">${esc(result)}</span></h1><p>${list.length ? `共 ${list.length} 步：${tally}` : '没有开始执行'}</p>
-<dl>${[...facts, `时间：${when}`, `版本：${version}`, ...(next ? [`下一步：${next}`] : [])].map(f => { const i = f.indexOf('：'); return `<dt>${f.slice(0, i)}</dt><dd>${esc(f.slice(i + 1))}</dd>`; }).join('')}</dl></section>
+<dl>${[...facts, `时间：${when}`, `版本：${version}`, ...(next ? [`下一步：${next}`] : []), ...(meta.notice ? [`提醒：${meta.notice}`] : [])].map(f => { const i = f.indexOf('：'); return `<dt>${f.slice(0, i)}</dt><dd>${esc(f.slice(i + 1))}</dd>`; }).join('')}</dl></section>
 ${others.length ? `<section class="top warn"><h2 style="margin-top:0">其他问题</h2>${others.map(t => `<p>${esc(t)}</p>`).join('')}</section>` : ''}
 ${list.map(r => `<section class="step"><h3>${esc(`${r.id} ${r.name}`)} <span class="tag ${tone(r.status)}">${r.status}</span>${r.time >= 1000 ? `<time>${span(r.time)}</time>` : ''}</h3>
 <dl><dt>预期</dt><dd>${esc(r.expected)}</dd><dt>实际</dt><dd>${esc(r.actual)}</dd>${advice[r.status] ? `<dt>说明</dt><dd>${advice[r.status]}</dd>` : ''}</dl><div class="shots">${pictures(r.shots)}</div></section>`).join('\n')}

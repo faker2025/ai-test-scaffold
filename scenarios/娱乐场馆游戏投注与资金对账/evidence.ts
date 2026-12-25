@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Frame, Locator, Page, TestInfo } from '@playwright/test';
 import { reportMeta, reportProblem, reportRow, type Status } from '../_lib/final-report';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
-import { describe, localTime, UnresolvedRound, type Plan } from './run';
+import { BrokenRound, describe, localTime, type Plan } from './run';
 
 const accounts = () => [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME]
   .filter((name): name is string => !!name);
@@ -15,7 +15,7 @@ export function scrub(text: string) {
 
 // 报告只留简短错误，避免把原始页面、动态码、网址或输入值写进记录。页面操作失败时写明卡在哪个元素。
 export function safeReason(e: unknown): string {
-  if (e instanceof UnresolvedRound) return e.message;
+  if (e instanceof BrokenRound) return e.message;
   const full = e instanceof Error ? e.message.replace(/\x1b\[[\d;]*m/g, '') : '';
   const first = full.split('\n', 1)[0];
   if (/[\u4e00-\u9fa5]/.test(first) && !/密码|验证码|令牌|输入值|用户名|locator\.|expect\(/i.test(first)) {

@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { precision, units } from '../娱乐场馆游戏投注与资金对账/accounting';
-import { ownerId as accountId, UnresolvedRound } from '../娱乐场馆游戏投注与资金对账/run';
+import { ownerId as accountId } from '../娱乐场馆游戏投注与资金对账/run';
 import { providers, kinds, type Order, type Provider, type Slip } from './model';
 
 // adjustment 由相邻两张的余额推算，重读旧流水也能还原，无须改写原始事件。
@@ -80,19 +80,18 @@ export class SportsLedger {
     const file = ledgerPath(root, run), owner = ownerId(member);
     mkdirSync(root, { recursive: true });
     if (existsSync(file)) throw Error('轮次已使用，只能 --check 原轮次');
-    const open = SportsLedger.unsettled(root, member);
-    if (open) throw new UnresolvedRound(open, '体育单关串关未核流水');
+    SportsLedger.unsettled(root, member); // 有损坏的流水时停止，没核清的不拦
     const header = JSON.stringify({ version: 1, run, owner, only }) + '\n';
     writeFileSync(file, header, { flag: 'wx', flush: true });
     return new SportsLedger(file, owner, true, Buffer.byteLength(header), only);
   }
 
-  // 返回该会员尚未结案的轮次号。娱乐场馆场景开新一轮前也用它检查。
-  static unsettled(root: string, member: string, except?: string) {
-    if (!existsSync(root)) return;
+  // 返回该会员尚未结案的轮次号，只用来提醒。
+  static unsettled(root: string, member: string, except?: string): string[] {
+    if (!existsSync(root)) return [];
     const owner = ownerId(member);
     return readdirSync(root).filter(name => /^\d{8}-\d\d\.jsonl$/.test(name)).map(name => name.slice(0, -6))
-      .filter(id => id !== except).find(id => {
+      .filter(id => id !== except).filter(id => {
         const old = SportsLedger.load(root, id);
         return old.owner === owner && old.items.length > 0 && !old.verified && !old.reviewed;
       });
@@ -118,8 +117,7 @@ export class SportsLedger {
           sequence[index] !== order.provider + '/' + order.kind || order.amount !== amount)) {
       throw Error('仅允许同金额、连续扣款且未完成的原轮次续跑，禁止重投');
     }
-    const open = SportsLedger.unsettled(root, member, run);
-    if (open) throw new UnresolvedRound(open, '体育单关串关未核流水');
+    SportsLedger.unsettled(root, member, run);
     await verify(ledger.orders);
     if (statSync(ledger.file).size !== ledger.size) throw Error('原流水已变化，请重新核实');
     ledger.writable = true;

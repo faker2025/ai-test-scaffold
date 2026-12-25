@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
-import { reportMeta, reportProblem, reportRow } from '../_lib/final-report';
+import { noBets, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
 import { loginMember, recoverAll } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
 import { safeReason } from '../娱乐场馆游戏投注与资金对账/evidence';
-import { Journal, ledgerRoot, localDay, localTime, requireSafe } from '../娱乐场馆游戏投注与资金对账/run';
+import { ledgerRoot, localDay, localTime, requireSafe } from '../娱乐场馆游戏投注与资金对账/run';
+import { oldRounds } from '../娱乐场馆游戏投注与资金对账/session';
 import { planFrom, preflight } from './plan';
 import { kinds, providers, labelOf, type Provider, type Slip } from './model';
 import { gapNote, minNext, SportsLedger } from './ledger';
@@ -93,7 +94,11 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       member = env('TESTENV_ACCOUNTS_CASH_USER_USERNAME');
       release = await lockRun([member, env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]);
       if (create) {
-        Journal.assertHistoryClear(join(ledgers, 'venue-runs'), member);
+        const notice = oldRounds(ledgers, member, plan.run);
+        if (notice) {
+          log('观察', notice);
+          reportMeta(info, { notice });
+        }
         if (!resume) ledger = SportsLedger.create(root, plan.run, member, plan.only);
       } else if (plan.mode === 'check') {
         ledger = SportsLedger.read(root, plan.run, member, plan.reviewed ? 'reviewed' : 'check');
@@ -205,7 +210,6 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       const orders = ledger?.orders ?? [];
       if (create && !orders.length) {
         log('SKIP', '本轮一张都没有投出，不用核单');
-        reportMeta(info, { next: '本轮没有产生注单。先处理上面的问题，再重新发起，不用查单' });
         reportRow(info, { id: 'S5', status: '未执行' });
         return;
       }
@@ -248,6 +252,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
     await mobile?.close().catch(() => {});
     await pc?.close().catch(() => {});
     release?.();
+    if (plan.mode === 'new' && !ledger?.orders.length) reportMeta(info, { next: noBets });
     const header = '# 体育单关串关与资金对账\n\n' + (blocked.length ? '存在阻塞，禁止补投' :
       review ? '仅预检，未提交' : plan.mode === 'preview' ? '离线预演，未访问环境' : '原流水 ' + plan.run);
     const changes = ledger?.changes ?? [];

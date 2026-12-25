@@ -27,7 +27,7 @@ export async function checkLedger(root: string) {
   assert.equal(ledger.orders.length, 0);
   assert.throws(() => read(), /无注单，未执行查单/);
   assert.throws(() => SportsLedger.read(root, run, member, 'reviewed'), /无注单，未执行查单/);
-  assert.equal(SportsLedger.unsettled(root, member), undefined);
+  assert.deepEqual(SportsLedger.unsettled(root, member), []);
   assert.throws(() => create(run), /已使用/);
   ledger.begin(single, 100.53);
   const pending = read();
@@ -37,7 +37,7 @@ export async function checkLedger(root: string) {
   assert.throws(() => pending.accept(90.53), /重复确认/);
   assert.throws(() => ledger.begin(double, 90.53), /待核/);
   assert.throws(() => pending.markVerified(), /尚未全部核实/);
-  assert.throws(() => create(next), /未核流水.*npm run scenario:sports -- --check 20261216-01$/);
+  assert.deepEqual(SportsLedger.unsettled(root, member), [run]);
   assert.throws(() => SportsLedger.read(root, run, 'someone-else'), /会员/);
   ledger.accept(90.53, 'OP0001');
   assert.throws(() => ledger.accept(90.53), /重复确认/);
@@ -52,7 +52,7 @@ export async function checkLedger(root: string) {
   ledger.begin({ ...double, provider: 'EB' }, 75.28);
   ledger.accept(70.03, 'EB0002');
   assert.ok(ledger.complete && !ledger.verified && !ledger.pending);
-  assert.throws(() => create(next), /未核/);
+  assert.deepEqual(SportsLedger.unsettled(root, member), [run]);
   const check = read();
   const copy = check.orders;
   copy[0].legs[0].home = '改动副本';
@@ -62,14 +62,16 @@ export async function checkLedger(root: string) {
   assert.throws(() => ledger.markVerified(), /已变化/);
   assert.ok(!readFileSync(join(root, run + '.jsonl'), 'utf8').includes(member));
 
-  create(next); // 点击前中断的空轮次不会拦截后续授权。
+  assert.deepEqual(SportsLedger.unsettled(root, member), []);
+  create(next); // 点击前中断的空轮次不算未核清。
   const interrupted = '20261216-03', later = '20261216-04';
   const partial = create(interrupted);
   partial.begin(double, 50);
   assert.throws(() => partial.accept(39.5), /整张金额/); // 不得按两场扣两次。
   assert.throws(() => partial.accept(44.75), /重复确认/);
   assert.ok(read(interrupted).pending);
-  assert.throws(() => create(later), /未核/);
+  assert.deepEqual(SportsLedger.unsettled(root, member), [interrupted]);
+  const duplicate = create(later); // 上一轮没核清不拦新轮次
   assert.throws(() => partial.closeReviewed('QA-123'), /原轮次/);
   const review = read(interrupted);
   assert.throws(() => review.closeReviewed('非证据编号'), /编号/);
@@ -87,7 +89,6 @@ export async function checkLedger(root: string) {
   assert.ok(closed.reviewed && !closed.verified && closed.pending);
   assert.deepEqual(closed.orders, partial.orders);
   assert.throws(() => closed.markVerified(), /结案/);
-  const duplicate = create(later);
   duplicate.begin(single, 100);
   duplicate.accept(90, 'T001');
   duplicate.begin(double, 90);
@@ -115,16 +116,20 @@ export async function checkLedger(root: string) {
   const gains = [0, 18.5, 1.13];
   assert.deepEqual(SportsLedger.read(local, run, member).changes.map(i => i.adjustment), gains);
   assert.deepEqual((await SportsLedger.resume(local, run, member, 10, async () => {})).changes.map(i => i.adjustment), gains);
-  assert.equal(SportsLedger.unsettled(local, member), run);
-  assert.equal(SportsLedger.unsettled(local, 'someone-else'), undefined);
-  assert.equal(SportsLedger.unsettled(join(root, 'missing'), member), undefined);
-  // 模拟从另一台设备迁回的同会员未核轮次，新增和续跑均需指向待查轮次号。
+  assert.deepEqual(SportsLedger.unsettled(local, member), [run]);
+  assert.deepEqual(SportsLedger.unsettled(local, member, run), []);
+  assert.deepEqual(SportsLedger.unsettled(local, 'someone-else'), []);
+  assert.deepEqual(SportsLedger.unsettled(join(root, 'missing'), member), []);
+  // 模拟从另一台设备迁回的同会员未核轮次，不拦续跑，损坏时才停止。
   const siblingDir = join(root, 'sibling');
   const sibling = SportsLedger.create(siblingDir, next, member);
   sibling.begin(single, 100);
   copyFileSync(join(siblingDir, next + '.jsonl'), join(local, next + '.jsonl'), constants.COPYFILE_EXCL);
-  await assert.rejects(SportsLedger.resume(local, run, member, 10, async () => assert.fail('不得启动续跑')),
-    /未核流水.*npm run scenario:sports -- --check 20261216-02$/);
+  assert.deepEqual(SportsLedger.unsettled(local, member), [run, next]);
+  await SportsLedger.resume(local, run, member, 10, async () => {});
+  appendFileSync(join(local, next + '.jsonl'), '损坏');
+  await assert.rejects(SportsLedger.resume(local, run, member, 10, async () => assert.fail('不得启动续跑')), /流水缺失或损坏/);
+  assert.throws(() => SportsLedger.create(local, later, member), /流水缺失或损坏/);
   // 模拟旧版允许 80 → 50 的跨馆流水，覆盖中断、四张已扣和曾被误判为 verified 三种状态。
   for (const state of ['partial', 'complete', 'verified']) {
     const dir = join(root, 'legacy-' + state), file = join(dir, run + '.jsonl');
@@ -144,9 +149,8 @@ export async function checkLedger(root: string) {
     const original = readFileSync(file, 'utf8');
     assert.throws(() => SportsLedger.read(dir, run, member), /余额不连续/);
     await assert.rejects(SportsLedger.resume(dir, run, member, 10, async () => assert.fail('不得启动续跑')), /余额不连续/);
-    assert.equal(SportsLedger.unsettled(dir, member), run);
-    assert.equal(SportsLedger.unsettled(dir, 'someone-else'), undefined);
-    assert.throws(() => SportsLedger.create(dir, next, member), /未核/);
+    assert.deepEqual(SportsLedger.unsettled(dir, member), [run]);
+    assert.deepEqual(SportsLedger.unsettled(dir, 'someone-else'), []);
     const inspection = SportsLedger.read(dir, run, member, 'reviewed');
     assert.equal(inspection.verified, false);
     assert.equal(inspection.changes[2].adjustment, -30);
@@ -156,7 +160,7 @@ export async function checkLedger(root: string) {
     assert.throws(() => inspection.closeReviewed('QA-322'), /结案/);
     assert.ok(readFileSync(file, 'utf8').startsWith(original));
     assert.ok(SportsLedger.read(dir, run, member, 'reviewed').reviewed);
-    assert.equal(SportsLedger.unsettled(dir, member), undefined);
+    assert.deepEqual(SportsLedger.unsettled(dir, member), []);
     SportsLedger.create(dir, next, member);
   }
   // 上下分只转整数：切换场馆少不到 1 元可继续，少 1 元或同场馆少一分都拦截
@@ -179,7 +183,7 @@ export async function checkLedger(root: string) {
   assert.match(gapNote(rows[2], { ...rows[1], order: rows[2].order }), /需人工复核/); // 同场馆内减少不算尾款
   assert.match(gapNote({ ...rows[2], before: rows[1].after! - 1, adjustment: -1 }, rows[1]), /需人工复核/); // 满 1 元不算尾款
   assert.deepEqual([gapNote(rows[0]), gapNote(rows[1], rows[0])], ['—', '未变']);
-  assert.equal(SportsLedger.unsettled(tailDir, member), undefined);
+  assert.deepEqual(SportsLedger.unsettled(tailDir, member), []);
   // 只投一家：两张就算完整，范围写进流水，重读和续跑都沿用
   const onlyDir = join(root, 'only');
   const eb = SportsLedger.create(onlyDir, run, member, 'EB');
@@ -194,7 +198,7 @@ export async function checkLedger(root: string) {
   rest.accept(80);
   assert.ok(rest.complete);
   rest.markVerified();
-  assert.equal(SportsLedger.unsettled(onlyDir, member), undefined);
+  assert.deepEqual(SportsLedger.unsettled(onlyDir, member), []);
   assert.deepEqual(SportsLedger.read(root, run, member).scope, ['OP', 'EB']);
   const bad = join(root, 'damaged');
   SportsLedger.create(bad, run, member);

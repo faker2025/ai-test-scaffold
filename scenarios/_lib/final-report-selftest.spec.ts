@@ -34,6 +34,10 @@ test('全部通过才是 PASS，脚本改过就只能待复核', () => {
   pass(info, 1, 2, 3, 4, 5, 6, 7, 8, 9);
   expect(buildReport(run(info, { passed: true })).result).toBe('PASS');
   expect(buildReport(run(info, { passed: true })).text).not.toContain('下一步');
+  reportMeta(info, { notice: '以往轮次还没核清：体育单关串关与资金对账 20261216-09' });
+  const noted = buildReport(run(info, { passed: true }));
+  expect(noted.result).toBe('PASS');
+  expect(noted.text).toContain('📌 提醒：以往轮次还没核清：体育单关串关与资金对账 20261216-09');
   const edited = buildReport(run(info, { passed: true, version: { commit: 'abc1234', changed: '脚本有改动：scenarios/x.ts' } }));
   expect(edited.result).toBe('待复核');
   expect(edited.text).toContain('不能用来验收');

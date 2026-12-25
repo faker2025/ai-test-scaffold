@@ -25,7 +25,6 @@ export function requireTestEnv(e: NodeJS.ProcessEnv) {
   requireSafe(name === 'uat' || e.TESTENV_SANDBOX?.toLowerCase() === 'true',
     '该环境未登记 sandbox = true，须由测试负责人确认使用模拟额度后再运行');
 }
-const envFlag = () => ['', 'uat'].includes(process.env.TESTENV_NAME ?? '') ? '' : ' --env ' + process.env.TESTENV_NAME;
 export const isTestHost = (url: URL, e: NodeJS.ProcessEnv) => e.TESTENV_NAME !== 'uat' || /uat/i.test(url.hostname);
 
 // 流水归属按环境加会员区分，同名会员在不同环境互不影响。UAT 的算法不变，旧流水照常可读。
@@ -39,15 +38,11 @@ const validDay = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(D
 const validRun = (s: string) => /^\d{8}-(?!00)\d\d$/.test(s) &&
   validDay(s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8));
 
-// 只拼接校验过的轮次号和场馆名，不输出其他流水内容。
-export class UnresolvedRound extends Error {
-  constructor(run: string, reason: '体育单关串关未核流水' | '存在未决提交' | '场馆后台注单未核齐' |
-    '流水损坏或归属不明' | '后台核单凭证与已受理流水不符') {
+// 只拼接校验过的轮次号，不输出其他流水内容。
+export class BrokenRound extends Error {
+  constructor(run: string, reason: '流水损坏或归属不明' | '后台核单凭证与已受理流水不符') {
     requireSafe(validRun(run), '轮次号异常，请人工核查');
-    const command = reason === '体育单关串关未核流水' ? 'sports' : 'venues';
-    super(reason === '流水损坏或归属不明' || reason === '后台核单凭证与已受理流水不符' ?
-      run + ' ' + reason + '，禁止新增，请人工检查原流水' :
-      reason + '，禁止新增。先运行 npm run scenario:' + command + ' -- --check ' + run + envFlag());
+    super(run + ' ' + reason + '，禁止新增，请人工检查原流水');
   }
 }
 
@@ -231,7 +226,7 @@ export class Journal {
     requireSafe(!existsSync(folder), '轮次已经使用，只能 --check 原轮次。禁止重投');
     const header: History = { ...plan, id: plan.run, owner, opened: Date.now(), walletVersion: 1 };
     const journal = new Journal(folder, header, false);
-    for (const history of Journal.assertHistoryClear(root, member)) {
+    for (const history of Journal.histories(root, member)) {
       for (const a of history.attempts) {
         if (a.venue === 'PP电子' && a.status !== 'not-submitted') {
           journal.lastSlotAt = Math.max(journal.lastSlotAt ?? 0, a.at);
@@ -250,8 +245,8 @@ export class Journal {
     return journal;
   }
 
-  // 钱包差异不拦新轮次，进场前会先回收全部余额。S5 转回和 S6 核单独立。历史版本的 accepted 没有 S6 凭证，须先 --check 原轮次。
-  static assertHistoryClear(root: string, member: string): Journal[] {
+  // 以往轮次没核清只提醒，不拦新轮次。流水损坏、分不清投过什么时才停止。
+  static histories(root: string, member: string): Journal[] {
     if (!existsSync(root)) return [];
     const histories: Journal[] = [];
     for (const run of readdirSync(root).filter(validRun).sort()) {
@@ -261,11 +256,9 @@ export class Journal {
         history = Journal.open(root, { mode: 'check', run, only: [], count: 1, limit: 10,
           h40: false, reviewed: false }, member);
       } catch (error) {
-        if (error instanceof UnresolvedRound) throw error;
-        throw new UnresolvedRound(run, '流水损坏或归属不明');
+        if (error instanceof BrokenRound) throw error;
+        throw new BrokenRound(run, '流水损坏或归属不明');
       }
-      if (history.attempts.some(a => a.status === 'pending')) throw new UnresolvedRound(run, '存在未决提交');
-      if (history.unverifiedOrders.length) throw new UnresolvedRound(run, '场馆后台注单未核齐');
       histories.push(history);
     }
     return histories;
@@ -282,9 +275,11 @@ export class Journal {
     return indices.length;
   }
 
-  // 投注时没核清的体育、电竞单。缺前台回执也可以，凭后台唯一注单和赔率结案。
+  // 投注时没核清的体育、电竞、PP电子单。缺前台回执也可以，凭后台唯一注单结案，体育和电竞还要赔率一致。
+  // 旧流水里按弹窗推算过派彩的 PP电子 单仍由人工核实。
   settleable(venue: Venue) {
-    return this.attempts.find(a => a.venue === venue && a.status === 'pending' && a.previewOdds !== undefined);
+    return this.attempts.find(a => a.venue === venue && a.status === 'pending' &&
+      (a.previewOdds !== undefined || venue === 'PP电子' && a.payout === undefined));
   }
 
   // 补查到唯一匹配后，按投注时的同一标准受理并核销，不需要人工结案。
@@ -293,9 +288,13 @@ export class Journal {
     requireSafe(pending, '没有可自动结案的待核流水');
     const earlier = this.unverifiedIndices(venue).map(i => this.attempts[i]);
     requireSafe(ordersVerified([...earlier, pending], rows, pending), '场馆后台注单未逐笔核齐');
-    this.apply({ action: 'accept', index: this.attempts.indexOf(pending), value: { ...pending, payout: 0, status: 'accepted',
-      backendOdds: rows.oddsChecks?.get(pending)?.backend } }, true);
-    this.applyVerified({ action: 'verified', venue, indices: this.unverifiedIndices(venue), at: Date.now() }, true);
+    const index = this.attempts.indexOf(pending);
+    this.apply({ action: 'accept', index, value: venue === 'PP电子'
+      ? { ...pending, payout: pending.before === undefined ? rows.slotPayouts.get(pending) : undefined, status: 'accepted' }
+      : { ...pending, payout: 0, status: 'accepted', backendOdds: rows.oddsChecks?.get(pending)?.backend } }, true);
+    const indices = this.unverifiedIndices(venue);
+    this.applyVerified({ action: 'verified', venue, indices, at: Date.now(), payouts: venue === 'PP电子'
+      ? indices.map(i => this.attempts[i].payout ?? rows.slotPayouts.get(i === index ? pending : this.attempts[i])!) : undefined }, true);
   }
 
   private unverifiedIndices(venue: Venue) {
@@ -309,7 +308,7 @@ export class Journal {
     if (!Array.isArray(indices) || !indices.length || indices.length !== expected.length ||
         !Number.isSafeInteger(at) || !indices.every((i, k) => i === expected[k] && at >= this.attempts[i].at &&
           (!entry.payouts || Number.isFinite(entry.payouts[k]) && entry.payouts[k] >= 0))) {
-      throw new UnresolvedRound(this.header.id, '后台核单凭证与已受理流水不符');
+      throw new BrokenRound(this.header.id, '后台核单凭证与已受理流水不符');
     }
     if (save) appendFileSync(path.join(this.folder, 'events.jsonl'), JSON.stringify(entry) + '\n', { flush: true });
     indices.forEach((index, k) => {
@@ -464,6 +463,10 @@ export class Journal {
           requireSafe(!last || last.slotBalance?.after === a.slotBalance.before, 'PP 电子上笔结余不连续');
           const ledger = settleSlot(old, a.slotBalance.before, a.payout);
           requireSafe(ledger.after === a.slotBalance.after, 'PP 电子核算结余不符');
+        } else if (venue === 'PP电子' && a.before === undefined) {
+          // 没有前台回执，按后台唯一注单结案，派彩必须来自后台
+          requireSafe(old.before === undefined && a.after === undefined && !a.slotBalance && old.payout === undefined &&
+            Number.isFinite(a.payout) && a.payout! >= 0, error);
         } else {
           requireSafe(!a.slotBalance, error);
           if (venue === 'PP电子' && old.before !== undefined) {
