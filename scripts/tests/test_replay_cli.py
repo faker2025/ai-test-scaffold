@@ -139,6 +139,17 @@ class ReplayCliTest(unittest.TestCase):
             self.invoke(scene, "--check", RUN, "--sandbox", reject=True)
         self.invoke("sports", "--resume", RUN, reject=True)
 
+    def test_sports_production_is_explicit_and_front_only(self):
+        _, env = self.invoke("sports", "--env", "prod", "--production", "--new", RUN)
+        self.assertEqual((env["AI_TEST_ENV"], env["AI_TEST_PRODUCTION"], env["SCENARIO_SPORTS_SANDBOX"]), ("prod", "prod", "0"))
+        self.assertEqual(self.invoke("sports", "--env", "prod", "--production", "--review")[1]["AI_TEST_PRODUCTION"], "prod")
+        for args in (["--production"], ["--production", "--check", RUN], ["--production", "--resume", RUN],
+                     ["--production", "--sandbox", "--new", RUN]):
+            with self.subTest(args=args):
+                self.invoke("sports", *args, reject=True)
+        # 没写 --production 时，外面残留的放行变量不能带进去
+        self.assertNotIn("AI_TEST_PRODUCTION", self.invoke("sports", "--new", RUN, "--sandbox", env={"AI_TEST_PRODUCTION": "uat"})[1])
+
     def test_fixed_venue_script_needs_explicit_choice(self):
         self.invoke("venue", "--new", RUN, "--sandbox", reject=True)
         self.invoke("venue", "--check", RUN, "--fixed", reject=True)

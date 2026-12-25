@@ -28,7 +28,7 @@ export const reportProblem = (info: TestInfo, level: Problem['level'], text: str
 /** 检查点断言不符才算 FAIL；点不到、等不到、弹窗挡住只说明自动化没做成 */
 export const failLevel = (e: unknown): 'FAIL' | '未确认' => e instanceof Error && e.message.includes('expect(') ? 'FAIL' : '未确认';
 
-export const envLabel = (name = process.env.TESTENV_NAME ?? '') => ({ uat: 'UAT', test: 'SIT' } as Record<string, string>)[name] ?? name;
+export const envLabel = (name = process.env.TESTENV_NAME ?? '') => process.env.TESTENV_PRODUCTION === 'true' ? '生产' : ({ uat: 'UAT', test: 'SIT' } as Record<string, string>)[name] ?? name;
 
 const at = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
 const span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.floor(ms / 60_000)} 分 ${Math.round(ms % 60_000 / 1000)} 秒`;

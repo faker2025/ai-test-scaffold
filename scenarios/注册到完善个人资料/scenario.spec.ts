@@ -16,7 +16,7 @@ import { envLabel, failLevel, reportMeta, reportRow } from '../_lib/final-report
 import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
-import { checkpointShot, env, fakeTronAddress, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
+import { checkpointShot, env, fakeTronAddress, production, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { clearToasts, installToastRecorder, readToasts } from '../_lib/toasts';
 import { adminSession, checkAdminSession, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
@@ -336,14 +336,19 @@ const registerOnly = process.env.SCENARIO_ONLY === 'S1';
 const loginOnly = process.env.SCENARIO_ONLY === 'LOGIN';
 test.beforeEach(async () => {
   const member = process.env.SCENARIO_ACCOUNT ? [process.env.SCENARIO_ACCOUNT] : [];
-  // 只注册、只登录不进后台，不占用后台账号
-  release = await lockRun(registerOnly || loginOnly ? [...member, `only/${uniqueSuffix()}`] : [env('TESTENV_ACCOUNTS_ADMIN_USERNAME'), ...member]);
+  // 只注册、只登录和生产不进后台，不占用后台账号
+  release = await lockRun(registerOnly || loginOnly || production() ? [...member, `only/${uniqueSuffix()}`] : [env('TESTENV_ACCOUNTS_ADMIN_USERNAME'), ...member]);
 });
 test.afterEach(() => release?.());
 
 test('注册到完善个人资料', async ({ page, browser, headless }, testInfo: TestInfo) => {
   test.setTimeout(20 * 60 * 1000);
   const resume = resumeFrom(process.env);
+  const front = production();
+  if (front && resume && !loginOnly) {
+    resume.only = resume.only.filter((id) => id !== 'S9');
+    if (!resume.only.length) throw new Error('生产不登录后台，查不到邮箱验证码，不能补绑邮箱');
+  }
   const p = makeParams(resume?.username);
   const password = resume?.password ?? env('TESTENV_ACCOUNTS_NEW_USER_PASSWORD');
   const payPassword = resume?.payPassword || (registerOnly || loginOnly) ? resume?.payPassword ?? '' : env('TESTENV_ACCOUNTS_NEW_USER_PAY_PASSWORD');
@@ -363,13 +368,14 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   const who = `${envLabel()} ${p.username}`;
   reportMeta(testInfo, {
     mode: loginOnly ? '只登录' : registerOnly ? '只注册' : resume ? '补绑' : '完整流程', account: p.username,
-    next: loginOnly ? '看截图停在哪一步，处理后重新登录' : resume ? `处理后发送 /qa 补绑 ${who}，已完成的会自动跳过` : `注册没有确认成功。先在后台查有没有会员 ${p.username}，没有再重新执行`,
+    next: loginOnly ? '看截图停在哪一步，处理后重新登录' : resume ? `处理后发送 /qa 补绑 ${who}，已完成的会自动跳过` : `注册没有确认成功。先${front ? '请有权限的人' : '在后台'}查有没有会员 ${p.username}，没有再重新执行`,
   });
+  if (front && !registerOnly && !loginOnly) reportMeta(testInfo, { notice: '生产不登录后台，查不到邮箱验证码，本次没有绑定邮箱' });
   if (loginOnly) reportRow(testInfo, { id: 'LOGIN', name: '登录已有账号', expected: '「我的」页显示该用户名', match: '^(?:FAIL )?LOGIN|^CP1-2' });
-  else for (const id of registerOnly ? ['S1'] : resume ? resume.only : Object.keys(STEPS)) reportRow(testInfo, { id, name: STEPS[id][0], expected: STEPS[id][1] });
+  else for (const id of registerOnly ? ['S1'] : resume ? resume.only : Object.keys(STEPS).filter((id) => !front || id !== 'S9')) reportRow(testInfo, { id, name: STEPS[id][0], expected: STEPS[id][1] });
 
   // 只有绑定邮箱（S9）要进后台
-  if (!registerOnly && !loginOnly && (!resume || resume.only.includes('S9'))) await checkAdminSession(headless);
+  if (!front && !registerOnly && !loginOnly && (!resume || resume.only.includes('S9'))) await checkAdminSession(headless);
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },
@@ -390,7 +396,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
 
   /** 跑一段：依赖段没通过就 BLOCKED；失败记录后继续下一段 */
   const seg = async (id: string, title: string, deps: string[], fn: () => Promise<void>) => {
-    if (registerOnly ? id !== 'S1' : resume && !resume.only.includes(id)) {
+    if (front && id === 'S9' || (registerOnly ? id !== 'S1' : resume && !resume.only.includes(id))) {
       results[id] = 'SKIP';
       return;
     }

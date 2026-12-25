@@ -15,7 +15,7 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 def main():
     parser = argparse.ArgumentParser(description="体育 Tab 单关和 2 串 1，默认离线预演。", allow_abbrev=False)
-    parser.add_argument("--env", default="uat", metavar="环境键", help="test-env.toml 里的测试环境，默认 uat，SIT 为 test")
+    parser.add_argument("--env", default="uat", metavar="环境键", help="test-env.toml 里的环境，默认 uat，SIT 为 test")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--preview", action="store_true", help="仅离线检查计划")
     modes.add_argument("--review", action="store_true", help="双端预检，停在提交前，后台只读")
@@ -23,6 +23,8 @@ def main():
     modes.add_argument("--new", metavar="YYYYMMDD-NN", help="当天新轮次，须同时指定 --sandbox")
     modes.add_argument("--resume", metavar="YYYYMMDD-NN", help="先核对已扣款的原单，再仅执行当天未尝试的票型，须 --sandbox")
     parser.add_argument("--sandbox", action="store_true", help="确认本轮只用已授权的模拟额度")
+    parser.add_argument("--production", action="store_true",
+                        help="在标记 production = true 的环境运行，确认使用生产测试会员和测试资金，不登录后台，只配合 --new 或 --review")
     parser.add_argument("--amount", choices=[str(i) for i in range(1, 11)], metavar="1-10",
                         help="每张总额，默认 10，2 串 1 也只计一张")
     parser.add_argument("--only", choices=["OP", "EB"], help="只投一家，默认 OP、EB 都投。查单和续跑沿用原轮次")
@@ -32,8 +34,10 @@ def main():
     mode = next((name for name in ("new", "check", "resume") if getattr(args, name) is not None),
                 "review" if args.review else "preview")
     run = args.new or args.check or args.resume or ""
-    if (mode in ("new", "resume")) != args.sandbox:
-        parser.error("--new 或 --resume 必须搭配 --sandbox，其他模式禁止提交")
+    if args.production and (args.sandbox or mode not in ("new", "review")):
+        parser.error("--production 只配合 --new 或 --review，不加 --sandbox。生产不登录后台，不支持 --check 和 --resume")
+    if (mode in ("new", "resume")) != (args.sandbox or args.production and mode == "new"):
+        parser.error("--new 或 --resume 必须搭配 --sandbox，生产的 --new 搭配 --production，其他模式禁止提交")
     if mode in ("new", "check", "resume"):
         if not re.fullmatch(r"[0-9]{8}-(?!00)[0-9]{2}", run):
             parser.error("轮次格式应为 YYYYMMDD-NN，序号为 01 至 99")
@@ -58,11 +62,13 @@ def main():
 
     # 不沿用上一轮注入的账号、场馆、操作模式及授权。
     child = {k: v for k, v in os.environ.items()
-             if not k.upper().startswith(("TESTENV_", "SCENARIO_VENUE_", "SCENARIO_SPORTS_"))}
+             if k.upper() != "AI_TEST_PRODUCTION" and not k.upper().startswith(("TESTENV_", "SCENARIO_VENUE_", "SCENARIO_SPORTS_"))}
     child.update(AI_TEST_ENV=args.env, PYTHONUTF8="1", SCENARIO_TRACE="0",
                  SCENARIO_SPORTS_MODE=mode, SCENARIO_SPORTS_RUN=run,
                  SCENARIO_SPORTS_SANDBOX="1" if args.sandbox else "0",
                  SCENARIO_SPORTS_REVIEWED=args.reviewed or "", SCENARIO_SPORTS_ONLY=args.only or "")
+    if args.production:
+        child["AI_TEST_PRODUCTION"] = args.env
     if args.amount is not None:
         child["SCENARIO_SPORTS_AMOUNT"] = args.amount
     output = ".playwright-mcp/sports-results/" + uuid.uuid4().hex

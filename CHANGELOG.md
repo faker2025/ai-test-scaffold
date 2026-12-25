@@ -9,6 +9,7 @@
 
 ### Added
 
+- 2026-12-26 四个场景都可以在生产用测试会员和测试资金运行（[AGENTS.md](AGENTS.md) §7、[安全边界](rules/security-boundary.md)、[/qa](skills/qa/SKILL.md)），须写明「生产」，只走前台、不登录后台，SIT、UAT 不变。注册跳过邮箱，存取款按前台「交易记录」核对，体育加 `--production` 并按平台「注单」页核对。`save-account` 可存生产的收款、备用和新注册会员，后台账号仍拒绝；`check-accounts` 支持生产。见[在生产运行](scenarios/README.md#在生产运行)
 - 2026-12-26 [/qa](skills/qa/SKILL.md) 和[安全边界](rules/security-boundary.md)：允许本人在私聊里用 `/qa 存账号 生产 会员 …` 保存生产测试会员。只收默认会员，须写明「生产」并先配好地址；生产后台账号仍拒绝，SIT、UAT 不变
 - 2026-12-25 娱乐场馆 AI 随机试玩：生产不登录后台，改为逐笔核对前台注单记录，SIT、UAT 不变。OP体育、EB体育由脚本读平台「注单」页，其他场馆读场馆自己的投注记录，画布游戏由 AI 用新动作 `record` 照截图填写。对不上列为待核，多出的列为待查
 - 2026-12-25 团队机器的 UAT、SIT 后台改为用本人登录好的状态，不再自动识别验证码：新增 `test-env.py save-admin-cookie`（私聊 `/qa 存后台登录`，验证能用才保存）和 `check-admin-session`。四个场景和查单共用这份状态，提交前先检查，失效就停。去掉同日加的「验证码图发到 Slack」（`admin-login`、`admin-code`）

@@ -10,8 +10,13 @@ export type Plan = {
   reviewed?: string;
 };
 
+/** 生产须由 --production 写明环境键，不登录后台 */
+const real = (e: NodeJS.ProcessEnv) => e.TESTENV_PRODUCTION === 'true';
+
 function checkEnv(e: NodeJS.ProcessEnv) {
-  requireTestEnv(e);
+  if (real(e)) requireSafe(e.TESTENV_NAME && e.AI_TEST_PRODUCTION === e.TESTENV_NAME && (!e.AI_TEST_ENV || e.AI_TEST_ENV === e.TESTENV_NAME),
+    '环境不一致，或生产没有用 --production 写明');
+  else requireTestEnv(e);
   const venues = e.TESTENV_VENUES?.split(',').map(v => v.trim());
   requireSafe(venues?.includes('OP体育') && venues.includes('EB体育'), '环境配置 venues 必须同时包含 OP体育、EB体育');
   requireSafe(!e.SCENARIO_DRY_RUN || e.SCENARIO_DRY_RUN === '0', '当前仅允许离线预演');
@@ -27,8 +32,9 @@ export function planFrom(e: NodeJS.ProcessEnv, today = localDay()): Plan {
   const submitting = mode === 'new' || mode === 'resume';
   requireSafe(mode === 'preview' || mode === 'review' || mode === 'check' || submitting, '无效体育场景模式');
   requireSafe(!e.SCENARIO_TRACE || e.SCENARIO_TRACE === '0', '体育场景禁止记录 trace');
-  requireSafe((e.SCENARIO_SPORTS_SANDBOX ?? '0') === (submitting ? '1' : '0'),
-    '新轮次和续跑须明确授权使用模拟额度');
+  requireSafe((e.SCENARIO_SPORTS_SANDBOX ?? '0') === (submitting && !real(e) ? '1' : '0'),
+    '测试环境的新轮次和续跑须明确授权使用模拟额度，生产不能用');
+  requireSafe(!real(e) || mode !== 'check' && mode !== 'resume', '生产不登录后台，不能查单和续跑，请在平台「注单」页核对');
   requireSafe(/^(?:[1-9]|10)$/.test(amount), '每张注单总额须为 1 至 10 的整数');
   requireSafe(mode !== 'check' || e.SCENARIO_SPORTS_AMOUNT === undefined, '查单只读原流水金额');
   requireSafe(!e.SCENARIO_SPORTS_ONLY || only, '场馆只能是 OP 或 EB');
@@ -60,7 +66,7 @@ export function validateConfig(e: NodeJS.ProcessEnv, report: string) {
     requireSafe((url.protocol === 'https:' || (field === 'admin_url' && url.protocol === 'http:')) &&
       isTestHost(url, e) && !url.username && !url.password, error);
   }
-  for (const role of ['cash_user', 'admin']) {
+  for (const role of real(e) ? ['cash_user'] : ['cash_user', 'admin']) {
     const prefix = 'TESTENV_ACCOUNTS_' + role.toUpperCase();
     const username = e[prefix + '_USERNAME'];
     const start = lines.indexOf('[' + role + ']');

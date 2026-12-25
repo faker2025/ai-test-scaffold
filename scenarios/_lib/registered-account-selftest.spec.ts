@@ -13,6 +13,7 @@ test('新账号存进指定文件，失败原因不带密码和密钥', async ({
   writeFileSync(file, '[test]\nh5_url = "https://sit.example.test"\n\n[prod]\nproduction = true\n');
   try {
     Object.assign(process.env, { AI_TEST_ENV_FILE: file, TESTENV_NAME: 'test' });
+    delete process.env.AI_TEST_PRODUCTION;
     expect(saveAccount(mock)).toBeUndefined();
     const saved = readFileSync(file, 'utf8');
     for (const text of ['[test.accounts.automock12345]', mock.totpSecret, mock.payPassword]) expect(saved).toContain(text);
@@ -24,8 +25,13 @@ test('新账号存进指定文件，失败原因不带密码和密钥', async ({
     expect(why).toContain('production');
     for (const secret of [mock.password, mock.totpSecret, mock.payPassword]) expect(why).not.toContain(secret);
     expect(readFileSync(file, 'utf8')).toBe(both);
+    // 写明生产后可以存新注册的会员
+    writeFileSync(file, both.replace('production = true', 'production = true\nh5_url = "https://m.example.test"'));
+    process.env.AI_TEST_PRODUCTION = 'prod';
+    expect(saveAccount(mock)).toBeUndefined();
+    expect(readFileSync(file, 'utf8')).toContain('[prod.accounts.automock12345]');
   } finally {
-    for (const k of ['AI_TEST_ENV_FILE', 'TESTENV_NAME']) if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k];
+    for (const k of ['AI_TEST_ENV_FILE', 'TESTENV_NAME', 'AI_TEST_PRODUCTION']) if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k];
   }
 });
 

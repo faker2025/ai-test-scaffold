@@ -13,7 +13,7 @@
 // 只读 TESTENV_* 变量，不写明文；后台只查询，不点任何审核 / 冲正 / 锁定按钮。
 import { expect, type Page, type Frame, type Browser, type Locator } from '@playwright/test';
 import { test } from '../_lib/browser';
-import { env, checkpointShot, totpFromSecret } from '../_lib/testenv';
+import { env, checkpointShot, production, totpFromSecret } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
 import { adminSession, checkAdminSession, loginAdmin, preferAdminOcr } from '../_lib/admin-login';
@@ -351,12 +351,14 @@ test.beforeEach(async () => {
   // 缺收款会员时在登录前就停，不等存取款都提交了才发现
   members = resolveMembers(e, orders ? /(^|,)\s*T:/.test(orders) : !e.SCENARIO_VERIFY_ONLY && e.SCENARIO_WITHDRAW_ONLY === undefined);
   console.log(`[账号] 付款会员 ${members.payer}，收款会员 ${members.payee ?? '无'}`);
-  release = await lockRun([members.payer, env('TESTENV_ACCOUNTS_ADMIN_USERNAME')]);
+  if (production() && (orders || e.SCENARIO_VERIFY_ONLY)) throw new Error('生产不登录后台，不能查单，请在前台「交易记录」按订单号核对');
+  release = await lockRun([members.payer, ...(production() ? [] : [env('TESTENV_ACCOUNTS_ADMIN_USERNAME')])]);
 });
 test.afterEach(() => release?.());
 
 test('存取款', async ({ page, browser, headless }, testInfo) => {
   test.setTimeout(30 * 60 * 1000); // 含互转前最多 10 分钟的人工审核等待
+  const frontOnly = production(); // 不登录后台，订单只在 S1、S2、S5 里按前台「交易记录」核对
   const dryRun = process.env.SCENARIO_DRY_RUN === '1';
   const transferOnly = process.env.SCENARIO_TRANSFER_ONLY === '1';
   // 只核对：不存不取，读前台交易记录里最近 N 笔已有订单，再去后台只读对比。格式「存款笔数,取款笔数」，如 3,2
@@ -395,14 +397,14 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
     ['S6', '后台核对互转', '按订单号查到唯一一条，付款会员、收款会员、金额一致', front + 'S6 |CP6)', verifyOnly ? /T:/.test(ordersArg) : !withdrawOnly],
   ];
   reportMeta(testInfo, {
-    mode: dryRun ? '复核，不提交' : verifyOnly ? '只核对已有订单' : withdrawOnly ? '只取款' : transferOnly ? '只互转' : '完整流程',
+    mode: (dryRun ? '复核，不提交' : verifyOnly ? '只核对已有订单' : withdrawOnly ? '只取款' : transferOnly ? '只互转' : '完整流程') + (frontOnly ? '（只核对前台交易记录，未查后台）' : ''),
     account: `付款 ${members.payer}，收款 ${members.payee ?? '无'}`,
-    next: '不要直接重跑，先拿上面的订单号到后台查清楚，再决定补哪一项',
+    next: `不要直接重跑，先拿上面的订单号到${frontOnly ? '前台「交易记录」' : '后台'}查清楚，再决定补哪一项`,
   });
   for (const [id, name, expected, match, on] of plan) {
-    if (on) reportRow(testInfo, { id, name, expected, match, ...(dryRun && /S[346]/.test(id) ? { status: 'SKIP' as const, actual: '复核不提交，没有新订单' } : {}) });
+    if (on && !(frontOnly && /S[346]/.test(id))) reportRow(testInfo, { id, name, expected, match, ...(dryRun && /S[346]/.test(id) ? { status: 'SKIP' as const, actual: '复核不提交，没有新订单' } : {}) });
   }
-  if (!dryRun && !verifyOnly) await checkAdminSession(headless);
+  if (!frontOnly && !dryRun && !verifyOnly) await checkAdminSession(headless);
   const done = (id: string, actual: string) => reportRow(testInfo, { id, status: 'PASS', actual: dryRun ? '表单检查完成，没有提交' : actual });
   const numbers = (orders: Order[]) => `${orders.length} 笔：${orders.map((o) => `${o.label} 订单号 ${o.orderId} 金额 ${o.amount}`).join('；') || '无'}`;
   /** 会员登录失效，或交易记录接口一直失败时，提交了也核对不了，不再继续提交 */
@@ -668,7 +670,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   };
 
   // 后台登录或核对出错时，互转照常跑；提交过的订单可按订单号另外查
-  if (depositOrders.length + withdrawOrders.length > 0) await keepGoing('后台核对', async () => {
+  if (!frontOnly && depositOrders.length + withdrawOrders.length > 0) await keepGoing('后台核对', async () => {
     const admin = await openAdmin();
     if (depositOrders.length) await keepGoing('S3 后台核对存款', () => test.step('S3 后台核对存款订单', async () => {
       const frame = await adminFrame(admin, /^存款\(\d+\)$/, '收款方式');
@@ -727,14 +729,14 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
       // CP5-0 前置
       let ready = await hasCompletedBankWithdraw(page);
       const bank = withdrawOrders.find((o) => o.channel?.name === '银行卡' && o.method === '银行卡');
-      if (!ready && bank) {
+      if (!ready && bank && !frontOnly) { // 生产不等审核：通过后可能真的出款
         console.log(`[等待] 互转前置：请在后台审核通过银行卡提现单 …${bank.orderId.slice(-9)}（最多等 10 分钟）`);
         const deadline = Date.now() + 10 * 60_000;
         while (!ready && Date.now() < deadline) ready = await hasCompletedBankWithdraw(page, 15_000); // 状态不会自己更新，重新打开页面才能看到审核结果
       }
-      if (!ready) return void blocked(withApi('付款会员近 90 天没有已完成的银行卡提现，不能互转；请先提现并在后台审核通过'));
+      if (!ready) return void blocked(withApi('付款会员近 90 天没有已完成的银行卡提现，不能互转' + (frontOnly ? '' : '；请先提现并在后台审核通过')));
       const before = await readWallets(page);
-      if (before.center < TRANSFER_AMOUNT) return void blocked('余额不足，请在后台给付款会员补余额');
+      if (before.center < TRANSFER_AMOUNT) return void blocked(frontOnly ? '付款会员余额不足' : '余额不足，请在后台给付款会员补余额');
 
       const to = page.getByRole('textbox', { name: '请输入转入账号' });
       // 余额没加载完就点「提交」，页面没有任何反应（2026-12-12 实跑失败，随后复现）
@@ -786,7 +788,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
     }
   });
 
-  if (transferOrders.length) await keepGoing('S6 后台核对互转', async () => {
+  if (!frontOnly && transferOrders.length) await keepGoing('S6 后台核对互转', async () => {
     const admin = await openAdmin();
     await test.step('S6 后台核对互转订单', async () => {
       // 互转单在「取款」列表里（2026-12-12 测试人员录制）

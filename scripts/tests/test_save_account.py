@@ -81,7 +81,7 @@ class SaveAccountTest(unittest.TestCase):
         (self.dir / "own" / "test-env.toml").write_text(sit_default, encoding="utf-8")
         self.assertIn("/qa 存账号 SIT 后台", check("", name="own/test-env.toml"))
 
-    def test_production_only_opens_for_the_ai_spec(self):
+    def test_production_opens_for_the_four_scenarios(self):
         (self.dir / "ai.spec.ts").write_text("", encoding="utf-8")
         (self.dir / "echo.py").write_text("import os; print('flag', os.environ.get('TESTENV_PRODUCTION'))", encoding="utf-8")
         run = lambda *a, env="prod": self.tool("run", sys.executable, "echo.py", *a, env=env)
@@ -89,30 +89,44 @@ class SaveAccountTest(unittest.TestCase):
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):
             self.assertEqual(run("ai.spec.ts")[0], 1)
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
-            self.assertIn("flag true", run("ai.spec.ts")[1])
-            self.assertEqual(run("scenario.spec.ts")[0], 1)
+            for spec in ("ai.spec.ts", "scenarios/存取款", "scenarios/注册到完善个人资料", "scenarios\\体育单关串关与资金对账\\scenario.spec.ts"):
+                self.assertIn("flag true", run(spec)[1], spec)
+            # 娱乐场馆固定脚本依赖后台核单，仍拒绝
+            for spec in ("scenario.spec.ts", "scenarios/娱乐场馆游戏投注与资金对账/scenario.spec.ts", "scenarios"):
+                self.assertEqual(run(spec)[0], 1, spec)
             self.assertEqual(self.tool("show", env="prod")[0], 0)
             self.assertEqual(self.tool("playwright-secrets", env="prod")[0], 1)
             self.assertEqual(self.tool("save-account", "admin", data=OWEN, env="prod")[0], 1)
 
-    def test_production_accepts_only_the_default_member(self):
+    def test_production_accepts_members_but_not_admin(self):
         save = lambda role="cash_user", *a, env="prod": self.tool("save-account", role, *a, data=OWEN, env=env)
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
             self.assertIn("还没写好 h5_url", save()[1])
             self.assertFalse((self.dir / "owen.toml").exists())
-            (self.dir / "base.toml").write_text(BASE + 'h5_url = "https://h5.example.test"\nadmin_url = "https://admin.example.test"\n', encoding="utf-8")
+            (self.dir / "base.toml").write_text(BASE + 'h5_url = "https://h5.example.test"\n', encoding="utf-8")
             code, out = save()
             self.assertEqual(code, 0, out)
             for secret in (OWEN["password"], "JBSWY3DPEHPK3PXP", "mock_owen"):
                 self.assertNotIn(secret, out)
-            for refused in (save("admin"), save("user"), save("m_backup"), save("cash_user", "--from", "mock_owen")):
-                self.assertEqual(refused[0], 1)
-                self.assertIn("production", refused[1])
+            refused = save("admin")
+            self.assertEqual(refused[0], 1)
+            self.assertIn("production", refused[1])
+            check = lambda scenario: self.tool("check-accounts", scenario, env="prod")
+            code, out = check("存取款")
+            self.assertEqual(code, 1, out)
+            self.assertIn("/qa 存账号 生产 收款会员", out)
+            self.assertNotIn("后台账号", out)
+            for ok in (save("autonew1"), save("cash_user", "--from", "mock_owen"),
+                       self.tool("save-account", "user", data={"username": "autopayee"}, env="prod"),
+                       check("体育单关串关与资金对账"), check("注册到完善个人资料")):
+                self.assertEqual(ok[0], 0, ok[1])
         saved = tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))
-        self.assertEqual(saved["prod"]["accounts"], {"cash_user": {**OWEN, "totp_secret": "JBSWY3DPEHPK3PXP"}})
+        member = {**OWEN, "totp_secret": "JBSWY3DPEHPK3PXP"}
+        self.assertEqual(saved["prod"]["accounts"], {"cash_user": member, "autonew1": member, "user": {"username": "autopayee"}})
         self.assertNotIn("cash_user", saved["uat"]["accounts"])
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):  # 没写明生产时照旧拒绝
             self.assertEqual(save()[0], 1)
+            self.assertEqual(self.tool("check-accounts", "存取款", env="prod")[0], 1)
 
     def test_template_is_never_read_as_personal_file(self):
         self.assertIn("回读确认", self.tool("save-account", "admin", data=OWEN)[1])

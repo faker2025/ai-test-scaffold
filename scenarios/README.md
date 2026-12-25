@@ -69,7 +69,22 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 ### 选择环境
 
-四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境拒绝运行，只有[娱乐场馆 AI 随机试玩](娱乐场馆游戏投注与资金对账/scenario.md#在生产运行)加 `--production` 时可以，只用生产测试会员和测试资金。
+四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境默认拒绝，写明生产时可以运行，见下面「在生产运行」。
+
+#### 在生产运行
+
+只用生产测试会员和测试资金，发起人在指令里写明「生产」即为授权。**生产不登录后台，只核对前台**，SIT、UAT 不变。生产还没有实际跑过，第一次先跑「只注册」或「只登录」。
+
+| 场景 | 命令 | 和测试环境的区别 |
+|---|---|---|
+| 注册到完善个人资料 | `AI_TEST_ENV=prod AI_TEST_PRODUCTION=prod` 加通用入口 | 不绑定邮箱，因为验证码要到后台查 |
+| 存取款 | 同上 | 订单只按前台「交易记录」核对，没有后台核对步骤，不能查单。缺少已完成的银行卡提现时跳过互转，不等审核 |
+| 娱乐场馆 AI 随机试玩 | `python scripts/venue-ai.py start --env prod --production` | 核对前台注单记录，见[场景说明](娱乐场馆游戏投注与资金对账/scenario.md#在生产运行)。固定脚本不支持生产 |
+| 体育单关串关 | `python scripts/sports-replay.py --env prod --production --new <轮次>` | 按平台「注单」页核对单号、本金和时间，不核对对阵。复核把 `--new <轮次>` 换成 `--review`，不支持查单和续跑 |
+
+- 命令里的 `prod` 换成账号文件中标了 `production = true` 的环境键，配置见 [test-env.example.toml](../test-env.example.toml)
+- 注册绑定的银行卡、虚拟币地址是编造的。**生产提现单不要审核通过**，否则可能真的出款，且追不回来
+- 存款只生成订单，不付款。真实姓名提交后不能改
 
 - 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。没设置时，团队账号目录（同目录有 `base.toml`）里的文件固定用 `uat`，其他情况取文件顶层 `default`。
 - 娱乐场馆、体育：命令后加 `--env <环境键>`，如 `npm run scenario:sports -- --review --env test`，不写为 `uat`。这两个场景不读取当前终端的 `AI_TEST_ENV`，避免误用环境。
@@ -153,7 +168,7 @@ Playwright MCP 的 `mcp-refresh` 会停掉本机所有旧的 Playwright MCP 进�
 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/<场景名>" --project=pc
 ```
 
-`test-env.py run` 把 `test-env.toml` 当前环境注入为 `TESTENV_*` 环境变量（不打印值），生产环境拒绝运行（AI 随机试玩除外）。失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`（不入库），其中的密钥值在运行结束时被替换为 `<secret 变量名>`。
+`test-env.py run` 把 `test-env.toml` 当前环境注入为 `TESTENV_*` 环境变量（不打印值），生产环境默认拒绝（见[在生产运行](#在生产运行)）。失败截图和 `error-context.md` 在 `.playwright-mcp/scenario-results/`（不入库），其中的密钥值在运行结束时被替换为 `<secret 变量名>`。
 
 每次运行结束都会输出 `[最终报告]`，并把 `最终报告.txt`（发消息用）、`最终报告-<场景名>.html`（完整报告，截图已放在里面，可单独转发）和本轮截图存进 `.playwright-mcp/reports/<场景名>-<时间>/`（不入库，不会被下一轮清掉）。AI 随机试玩的报告存在它自己的结果目录。报告由 `_lib/final-report.ts` 生成，新场景在开头用 `reportRow` 登记全部步骤和预期，每步做完再补结果。结论的含义：
 

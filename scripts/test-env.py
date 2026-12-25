@@ -26,8 +26,8 @@ AI 在 browser_type / browser_fill_form 中填写密钥名，Playwright MCP 自�
 账号：[<环境>.accounts.<账号键>] 可配置任意多个，可选 site（登录地址键，PC / H5 共用的账号写成列表）、desc（权限说明）；
 show 按账号分组输出，账号键即 Playwright 的 isolatedContext 名，多个账号可同时在线、互不串登录态。
 
-标记 production = true 的环境拒绝使用，只有 venue-ai.py --production 能用（它设置 AI_TEST_PRODUCTION=<环境名>）；
-设了同一变量时 save-account cash_user 可保存生产测试会员，后台和其他账号仍拒绝。需要 Python 3.11+。
+标记 production = true 的环境默认拒绝。设了 AI_TEST_PRODUCTION=<环境名> 时，run 只放行场景库的四个场景（只走前台），
+check-accounts 不要求后台账号，save-account 可保存会员，后台账号仍拒绝。需要 Python 3.11+。
 """
 
 from __future__ import annotations
@@ -56,7 +56,8 @@ ENV_FILE_VAR = "AI_TEST_ENV_FILE"
 ENV_NAME_VAR = "AI_TEST_ENV"
 ACCOUNTS_DIR_VAR = "AI_TEST_ACCOUNTS_DIR"
 PRODUCTION_VAR = "AI_TEST_PRODUCTION"
-PRODUCTION_SPEC = "ai.spec.ts"  # 唯一允许在生产运行的脚本
+# 允许在生产运行的脚本，都不登录后台。娱乐场馆固定脚本依赖后台核单，不在内
+PRODUCTION_SPECS = ("ai.spec.ts", "注册到完善个人资料", "存取款", "体育单关串关与资金对账")
 SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api_?key|cookie", re.IGNORECASE)
 SECRETS_OUT = Path(".playwright-mcp/secrets.env")
 
@@ -386,6 +387,10 @@ def admin_storage(path: Path, name: str) -> str:
     return str(path.resolve().parent / ".sessions" / f"admin-{name}") if team else f".playwright-mcp/storage/admin-{name}"
 
 
+def production_spec(arg: str) -> bool:
+    return any(part in PRODUCTION_SPECS for part in re.split(r"[\\/]", arg))
+
+
 def cmd_run(args: list[str]) -> int:
     if args and args[0] == "--":
         args = args[1:]
@@ -396,7 +401,7 @@ def cmd_run(args: list[str]) -> int:
     if path is None:
         print("[FAIL] 未找到 test-env.toml")
         return 1
-    name, env = load_env(path, allow_production=any(Path(a).name == PRODUCTION_SPEC for a in args))
+    name, env = load_env(path, allow_production=any(map(production_spec, args)))
     exe = shutil.which(args[0])
     if exe is None:
         print(f"[FAIL] 找不到命令：{args[0]}")
@@ -597,8 +602,9 @@ def cmd_check_accounts(args: list[str]) -> int:
         return 2
     scenario = args[0]
     path, source = account_source()
-    name, env = load_env(source)
-    label = {"uat": "UAT", "test": "SIT"}.get(name, name)
+    name, env = load_env(source, allow_production=True)
+    real = env.get("production") is True
+    label = "生产" if real else {"uat": "UAT", "test": "SIT"}.get(name, name)
     accounts = {k: v for k, v in (env.get("accounts") or {}).items() if isinstance(v, dict)}
     payer = os.environ.get("SCENARIO_PAYER") if scenario == "存取款" else None
     payee = os.environ.get("SCENARIO_PAYEE") if scenario == "存取款" else None
@@ -606,7 +612,7 @@ def cmd_check_accounts(args: list[str]) -> int:
     # 只注册、只登录不进后台
     front_only = scenario == "注册到完善个人资料" and os.environ.get("SCENARIO_ONLY") in ("S1", "LOGIN")
     for role, title, fields in () if front_only else SCENARIO_ACCOUNTS[scenario]:
-        if role == PAYEE and "SCENARIO_WITHDRAW_ONLY" in os.environ:
+        if role == PAYEE and "SCENARIO_WITHDRAW_ONLY" in os.environ or role == ADMIN and real:  # 生产不登录后台
             continue
         acc = accounts.get(role, {})
         if role == PAYER and payer is not None:
@@ -673,7 +679,7 @@ def cmd_save_account(args: list[str]) -> int:
     role = args[0]
     try:
         if copy:
-            acc = saved_member(load_env(account_source()[1])[1], args[2])
+            acc = saved_member(load_env(account_source()[1], allow_production=True)[1], args[2])
             if not acc:
                 raise TestEnvError(f"没有保存过会员 {args[2]}，请先存账号")
             fields = {k: acc[k] for k in ACCOUNT_FIELDS if k in acc}
@@ -697,11 +703,11 @@ def cmd_save_account(args: list[str]) -> int:
         raise TestEnvError("totp_secret 不是有效的 Base32 密钥或 otpauth 链接（只含字母 A-Z 和数字 2-7，不是 6 位动态码）") from None
 
     path, source = account_source()
-    # 生产只收默认会员，且须用 AI_TEST_PRODUCTION 写明，后台等其他账号仍拒绝
-    member = role == PAYER and not copy
+    # 生产只收会员，且须用 AI_TEST_PRODUCTION 写明，后台账号仍拒绝
+    member = role != ADMIN
     env_name, env = load_env(source, allow_production=member)
-    if env.get("production") is True and not (env.get("h5_url") and env.get("admin_url")):
-        raise TestEnvError(f"环境 {env_name} 还没写好 h5_url 和 admin_url，先在账号文件里配置，再存会员")
+    if env.get("production") is True and not env.get("h5_url"):
+        raise TestEnvError(f"环境 {env_name} 还没写好 h5_url，先在账号文件里配置，再存会员")
     result = set_account(source.read_text(encoding="utf-8"), env_name, role, fields)
 
     # 同目录临时文件再替换，中断时不会留下半份配置；mkstemp 在 macOS / Linux 上默认仅本人可读

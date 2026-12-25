@@ -74,17 +74,25 @@ username = "demo_user_01"
 password = "<在本机填写>"
 totp_secret = "<在本机填写，Base32>"
 
-# 生产环境必须标记 production = true，CLI 会拒绝使用。只有娱乐场馆 AI 随机试玩加 --production 时能用，只用测试会员和测试资金
+# 生产环境必须标记 production = true，CLI 默认拒绝使用。写明生产时四个场景能用，只用测试会员和测试资金，不登录后台
 [prod]
 production = true
 pc_url = "https://www.example.com"
-# 要跑 AI 随机试玩时再填下面几项，会员直接写在执行机器上，或私聊 /qa 存账号 生产 会员 …；后台账号不经过聊天
+# 要在生产跑场景时再填下面几项，会员直接写在执行机器上，或私聊 /qa 存账号 生产 会员 …；不需要后台账号
+# admin_url 只用于投注场景核对配置，不会登录
 # h5_url = "https://m.example.com"
 # admin_url = "https://admin.example.com"
-# venues = ["OP体育", "PP电子"]
+# venues = ["OP体育", "EB体育", "PP电子"]   # 体育单关串关要同时有 OP体育、EB体育
 # ledger_dir = "/绝对路径"
 # [prod.accounts.cash_user]
 # username = "<生产测试会员>"
 # password = "<在本机填写>"
 # pay_password = "<在本机填写>"
 # totp_secret = "<在本机填写，生产登录需要>"
+# 注册新会员用的密码，用户名运行时生成
+# [prod.accounts.new_user]
+# password = "<在本机填写，8 至 16 位字母加数字>"
+# pay_password = "<在本机填写，6 位数字，不能全相同>"
+# 互转收款会员，只要用户名
+# [prod.accounts.user]
+# username = "<生产收款测试会员>"

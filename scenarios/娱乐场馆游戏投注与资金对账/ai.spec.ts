@@ -237,7 +237,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
     release?.();
     const { commit, changed } = scaffoldVersion();
     if (changed) notes.push(changed + '，本次结果不能用来验收');
-    const result = finalReport(['娱乐场馆 AI 随机试玩，环境 ' + envLabel() + (real ? '（生产，测试资金）' : '') + '，轮次 ' + run,
+    const result = finalReport(['娱乐场馆 AI 随机试玩，环境 ' + envLabel() + (real ? '（测试资金）' : '') + '，轮次 ' + run,
       '账号：' + (process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME ?? '未配置') + '，开始时间：' + started + '，脚手架版本：' + commit,
       '预期：每个场馆投注 ' + count + ' 笔，前台受理，后台查到对应注单，余额收回'].join('\n'), count, visits, checks, notes);
     ok = result.ok;

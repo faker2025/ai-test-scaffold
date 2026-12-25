@@ -11,6 +11,9 @@ export function env(name: string): string {
   return v;
 }
 
+/** 生产不能登录后台，场景只走前台、以前台记录核对。由 test-env.py run 按 production = true 注入 */
+export const production = () => process.env.TESTENV_PRODUCTION === 'true';
+
 /** 每次运行不同的后缀，用于注册用户名等必须唯一的数据。 */
 export function uniqueSuffix(): string {
   return `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
