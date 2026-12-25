@@ -16,8 +16,7 @@ import { test } from '../_lib/browser';
 import { env, checkpointShot, totpFromSecret } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
-import * as fs from 'node:fs';
-import { loginAdmin, DEFAULT_ADMIN_STORAGE, preferAdminOcr } from '../_lib/admin-login';
+import { adminSession, checkAdminSession, loginAdmin, preferAdminOcr } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
 import { installToastRecorder } from '../_lib/toasts';
 import { submitDeposit } from './deposits';
@@ -340,8 +339,7 @@ async function adminRow(frame: Frame, orderId: string): Promise<{ total: string;
 
 async function newAdminPage(browser: Browser): Promise<Page> {
   // 复用已保存的后台登录态（loginAdmin 成功后写入）；没有时 loginAdmin 再走完整登录
-  const storageState = fs.existsSync(DEFAULT_ADMIN_STORAGE) ? DEFAULT_ADMIN_STORAGE : undefined;
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...adminSession() });
   return ctx.newPage();
 }
 
@@ -404,6 +402,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   for (const [id, name, expected, match, on] of plan) {
     if (on) reportRow(testInfo, { id, name, expected, match, ...(dryRun && /S[346]/.test(id) ? { status: 'SKIP' as const, actual: '复核不提交，没有新订单' } : {}) });
   }
+  if (!dryRun && !verifyOnly) await checkAdminSession(headless);
   const done = (id: string, actual: string) => reportRow(testInfo, { id, status: 'PASS', actual: dryRun ? '表单检查完成，没有提交' : actual });
   const numbers = (orders: Order[]) => `${orders.length} 笔：${orders.map((o) => `${o.label} 订单号 ${o.orderId} 金额 ${o.amount}`).join('；') || '无'}`;
   /** 会员登录失效，或交易记录接口一直失败时，提交了也核对不了，不再继续提交 */

@@ -3,7 +3,7 @@ import { test, type Browser } from '@playwright/test';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openBrowser } from '../_lib/browser';
-import { loginAdmin, preflightAdminOcr } from '../_lib/admin-login';
+import { adminSession, checkAdminSession, loginAdmin, preflightAdminOcr } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
@@ -105,6 +105,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       const game = process.env.SCENARIO_VENUE_GAME || undefined;
       requireSafe(!game || chosen.length === 1 && chosen[0].venue, '指定游戏时要同时指定一个场馆');
       if (!real) preflightAdminOcr({ manualFallback: !headless });
+      await checkAdminSession(headless);
       mkdirSync(root, { recursive: true });
       writeFileSync(ledger, JSON.stringify({ count }) + '\n', { flag: 'wx' });
       evidence.log('AI 试玩', '观察', '本轮范围：' + names.join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
@@ -184,7 +185,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
 
     if (checkAdmin) try {
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
-      const admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
+      const admin = await pc.newPage({ ...adminSession(), viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined, manualFallback: !headless,
         // 带上前台结果，避免上一条还没被读走就被盖掉
         manualWaitMs: 15 * 60_000, onManual: text => bridge.say('note', [front, text].filter(Boolean).join('\n')) });

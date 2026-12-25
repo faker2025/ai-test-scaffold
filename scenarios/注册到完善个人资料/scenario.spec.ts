@@ -9,7 +9,6 @@
 //
 // 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码不打印、不截图。注册成功后和提交绑定前把新账号存进本人的账号文件（仓库外或不入库）。
 // 后台只查询，不点「编辑」「删除」「冻结」。
-import * as fs from 'node:fs';
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
 import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
@@ -19,7 +18,7 @@ import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account'
 import { loginMember } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { checkpointShot, env, fakeTronAddress, totpFromSecret, uniqueSuffix } from '../_lib/testenv';
 import { clearToasts, installToastRecorder, readToasts } from '../_lib/toasts';
-import { DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
+import { adminSession, checkAdminSession, loginAdmin } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
 
@@ -236,8 +235,7 @@ async function securityVerify(page: Page, totpSecret: string, payPassword: strin
 
 // ---------- 后台查验证码（只读） ----------
 async function newAdminPage(browser: Browser): Promise<Page> {
-  const storageState = fs.existsSync(DEFAULT_ADMIN_STORAGE) ? DEFAULT_ADMIN_STORAGE : undefined;
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...adminSession() });
   return ctx.newPage();
 }
 
@@ -369,6 +367,9 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   });
   if (loginOnly) reportRow(testInfo, { id: 'LOGIN', name: '登录已有账号', expected: '「我的」页显示该用户名', match: '^(?:FAIL )?LOGIN|^CP1-2' });
   else for (const id of registerOnly ? ['S1'] : resume ? resume.only : Object.keys(STEPS)) reportRow(testInfo, { id, name: STEPS[id][0], expected: STEPS[id][1] });
+
+  // 只有绑定邮箱（S9）要进后台
+  if (!registerOnly && !loginOnly && (!resume || resume.only.includes('S9'))) await checkAdminSession(headless);
 
   testInfo.annotations.push(
     { type: 'username', description: p.username },

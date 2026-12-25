@@ -6,9 +6,10 @@
 //   #loginName 登录名 / #password 密码 / #keyCode 动态验证码 / #code 图片验证码
 //   img[alt="验证码"] 图片验证码（点图片换一张）/ button[type="submit"] 登录
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
+import { openBrowser } from './browser';
 import { checkOcrReady, LOGIN_STOP, solveCaptcha, type CaptchaReadOptions } from './captcha';
 import { env, totp } from './testenv';
 
@@ -23,11 +24,11 @@ export const ADMIN_SELECTORS = {
   dashboard: '.dl-title, #cashInCount, a[href*="openTab"]',
 } as const;
 
-/** 默认登录态文件；放在 .playwright-mcp/（已 .gitignore，含 Cookie） */
-// 登录态按环境和后台账号分开存，免得换人后沿用别人的登录
+// 登录态按环境和后台账号分开存。同一后台账号重复登录会互相挤掉，所以团队机器上共用同一份。
+// 团队机器由 test-env.py run 用 ADMIN_STORAGE 指到账号目录，换会话也能用；其他机器放在 .playwright-mcp/（已 .gitignore，含 Cookie）
 const envName = process.env.TESTENV_NAME ?? 'test';
 const adminTag = createHash('sha256').update(process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME ?? '').digest('hex').slice(0, 8);
-export const DEFAULT_ADMIN_STORAGE = `.playwright-mcp/storage/admin-${envName}-${adminTag}.json`;
+export const DEFAULT_ADMIN_STORAGE = `${process.env.ADMIN_STORAGE || `.playwright-mcp/storage/admin-${envName}`}-${adminTag}.json`;
 
 export interface AdminLoginOptions {
   /** test-env.toml 里的账号键，默认 admin */
@@ -48,6 +49,8 @@ export interface AdminLoginOptions {
   manualWaitMs?: number;
   /** 开始等人输入时调用，用来通知发起人 */
   onManual?: (text: string) => void | Promise<void>;
+  /** 把验证码图交给人看，返回人回复的字符。只给 test-env.py admin-login 用 */
+  askCaptcha?: (png: Buffer) => Promise<string>;
 }
 
 export interface AdminLoginResult {
@@ -89,8 +92,34 @@ async function waitLoginForm(page: Page, timeoutMs = 15_000): Promise<void> {
 
 /** 保存登录态，供下次运行直接复用（文件含 Cookie，禁止入库、禁止发给 AI 读取）。 */
 export async function saveAdminSession(page: Page, file = DEFAULT_ADMIN_STORAGE): Promise<void> {
-  mkdirSync(path.dirname(file), { recursive: true });
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   await page.context().storageState({ path: file });
+  chmodSync(file, 0o600);
+}
+
+/** 新建后台窗口时带上保存的登录态。没有、读不了或在生产时不带，由 loginAdmin 处理 */
+export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: string } {
+  if (production() || !existsSync(file)) return {};
+  try {
+    JSON.parse(readFileSync(file, 'utf8'));
+    return { storageState: file };
+  } catch {
+    return {};
+  }
+}
+
+/** 团队机器只用人登录好的状态，不自动识别验证码 */
+const sessionOnly = () => process.env.ADMIN_SESSION_ONLY === '1' && !production();
+
+/** 提交前确认登录态还有效，免得提交后才发现查不了单 */
+export async function checkAdminSession(headless: boolean): Promise<void> {
+  if (!sessionOnly()) return;
+  const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
+  try {
+    await loginAdmin(await browser.newPage(adminSession()), { storageStatePath: false });
+  } finally {
+    await browser.close();
+  }
 }
 
 /**
@@ -145,7 +174,7 @@ function ocrFailure(error: Error): string {
 
 /** AI 试玩的后台核单晚于前台操作，先检查依赖；不打开后台、不触发登录。 */
 export function preflightAdminOcr(opts: Pick<AdminLoginOptions, 'captcha' | 'manualFallback'>): void {
-  if (!preferAdminOcr()) return;
+  if (!preferAdminOcr() || sessionOnly()) return;
   try {
     checkOcrReady(opts.captcha);
     console.log('[后台登录] OCR 依赖就绪，尚未登录');
@@ -179,6 +208,9 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   if (await isAdminLoggedIn(page)) {
     console.log('[后台登录] 复用有效登录态，未调用 OCR');
     return { alreadyLoggedIn: true, attempts: 0 };
+  }
+  if (sessionOnly() && !opts.askCaptcha && !opts.manualCaptcha) {
+    throw new Error('[阻塞] 后台登录状态无效或已过期。先运行 python scripts/test-env.py admin-login，由发起人看图输入验证码');
   }
   await waitLoginForm(page);
   stopOnLoginError((await readLoginError(page)) ?? '');
@@ -236,7 +268,8 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   };
   if (manual) return byHand('本次为人工验证，未调用 OCR');
 
-  console.log('[后台登录] 准备自动识别登录图片' +
+  const ask = opts.askCaptcha;
+  if (!ask) console.log('[后台登录] 准备自动识别登录图片' +
     (autoFirst && process.env.ADMIN_MANUAL_CAPTCHA === '1' ? '，测试环境已忽略遗留人工开关' : ''));
   const result = await solveCaptcha({
     image: page.locator(ADMIN_SELECTORS.captchaImage).first(),
@@ -245,10 +278,13 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     isSolved: () => isAdminLoggedIn(page),
     readErrorText: () => readLoginError(page),
     beforeAttempt: fillForm,
+    // 等人回复要几分钟，动态码可能已过期，提交前重填
+    ask: ask && (async png => { const text = await ask(png); await fillForm(); return text; }),
     maxAttempts: opts.maxAttempts ?? 3,
     ...opts.captcha,
   }).catch(async (e: Error) => {
     stopOnLoginError(e.message);
+    if (ask) throw e;
     const reason = 'OCR 自动登录未通过（' + ocrFailure(e) + '）';
     console.log('[后台登录] ' + reason);
     if (opts.manualFallback === undefined) throw new Error(reason);
@@ -256,7 +292,7 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   });
 
   if ('alreadyLoggedIn' in result) return result; // 人工分支已按需保存登录态
-  console.log(`[后台登录] OCR 登录成功，第 ${result.attempts} 次尝试通过`);
+  console.log(`[后台登录] ${ask ? '看图' : 'OCR '}登录成功，第 ${result.attempts} 次尝试通过`);
   if (opts.storageStatePath !== false) {
     await saveAdminSession(page, opts.storageStatePath ?? DEFAULT_ADMIN_STORAGE);
   }

@@ -109,11 +109,15 @@ export async function waitCaptchaImageReady(image: Locator, timeoutMs = 10_000):
   );
 }
 
-/** 截当前显示的验证码图片并识别。**不要**改成按 src 重新请求图片。 */
-export async function readCaptcha(image: Locator, opts: CaptchaReadOptions = {}): Promise<CaptchaRead> {
+/** 截当前显示的验证码图片。**不要**改成按 src 重新请求图片。 */
+async function captchaPng(image: Locator): Promise<Buffer> {
   await waitCaptchaImageReady(image);
-  const png = await image.screenshot({ animations: 'disabled' });
-  return ocrCaptcha(png, opts);
+  return image.screenshot({ animations: 'disabled' });
+}
+
+/** 截当前显示的验证码图片并识别。 */
+export async function readCaptcha(image: Locator, opts: CaptchaReadOptions = {}): Promise<CaptchaRead> {
+  return ocrCaptcha(await captchaPng(image), opts);
 }
 
 /** 换一张验证码：优先点图片（页面自己的刷新逻辑），点不动时给 src 加缓存参数兜底。 */
@@ -170,6 +174,8 @@ export interface SolveCaptchaOptions extends CaptchaReadOptions {
   submit: Locator;
   /** 判定是否已通过（登录成功后登录表单消失等） */
   isSolved: () => Promise<boolean>;
+  /** 由人看图给出字符，传了就不调用 OCR */
+  ask?: (png: Buffer) => Promise<string>;
   /** 最多尝试次数（每次失败换一张验证码），默认 3 */
   maxAttempts?: number;
   /** 每次提交后等待结果的最长时间，默认 10 秒 */
@@ -239,7 +245,7 @@ export async function solveCaptcha(opts: SolveCaptchaOptions): Promise<SolveCapt
             (await opts.readErrorText?.().catch(() => null)) || '页面上已经没有验证码图片（登录表单不在了）';
           break;
         }
-        const read = await readCaptcha(opts.image, opts);
+        const read = opts.ask ? { text: await opts.ask(await captchaPng(opts.image)), confidence: 1 } : await readCaptcha(opts.image, opts);
         await fillCaptcha(opts.input, read.text);
         // 提交前记下导航次数：click() 自己可能已经等过这次跳转，不能等点完再记
         const nav0 = navs;

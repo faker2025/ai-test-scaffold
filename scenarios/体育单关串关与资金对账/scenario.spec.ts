@@ -7,7 +7,7 @@ import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
 import { noBets, reportMeta, reportProblem, reportRow } from '../_lib/final-report';
-import { isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
+import { adminSession, isAdminLoggedIn, loginAdmin } from '../_lib/admin-login';
 import { loginMember, recoverAll } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { queryOrders } from '../娱乐场馆游戏投注与资金对账/admin';
 import { safeReason } from '../娱乐场馆游戏投注与资金对账/evidence';
@@ -105,7 +105,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
       }
       log('PASS', 'CP1-1 ' + env('TESTENV_NAME') + ' 配置与模式校验通过');
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
-      admin = await pc.newPage({ viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
+      admin = await pc.newPage({ ...adminSession(), viewport: { width: 1560, height: 1600 }, timezoneId: 'Asia/Shanghai' });
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualFallback: !headless });
       expect(await isAdminLoggedIn(admin)).toBe(true);
       if (resume) {

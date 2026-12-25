@@ -179,6 +179,7 @@ python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即�
 ```
 
 - [loginAdmin](./_lib/admin-login.ts) 优先复用有效登录态。UAT（`uat`）、SIT（`test`，兼容 `sit`）的场景需要重新登录时，包含存取款只查单和 AI 试玩原轮次核单，一律先尝试本地 OCR。会忽略机器残留的 `ADMIN_MANUAL_CAPTCHA=1`。账号或密码错误、受限时停止重试。单独保存登录态的工具仍由人输入。注册和存取款按环境及账号保存会话到本机，禁止入库。
+- **团队机器不走 OCR。** 账号目录里有 `base.toml` 时，`test-env.py run` 会设置 `ADMIN_SESSION_ONLY=1`，四个场景和查单只用保存的登录状态，失效就在提交前停止。先运行 `python scripts/test-env.py admin-login`（放后台），再用 `admin-code` 取验证码图，由发起人看图回复。登录状态按环境和后台账号存到账号目录的 `.sessions/`，各会话共用。投注途中过期时，重新登录后用 `--check <轮次>` 补查。
 - OCR 失败且有可操作窗口才转人工。无头模式不等待。受管 Chrome 默认视为不可接管，即使传了 `--headed`。只有本次操作人确认窗口可交互时，才在本次命令环境中设置 `ADMIN_MANUAL_WINDOW=1`，不写进长期配置。这只确认人工输入条件，不改变 OCR 的优先级。生产禁止自动识别。
 - 登录过程看 `[后台登录]`、`[需要人工]` 和 `[阻塞]` 日志。依赖检查成功不能证明登录成功。涉及提交的任务按 [/qa 步骤 3](../skills/qa/SKILL.md) 先核对条件，避免提交后才发现无法查单。
 - [离线回归](./_lib/admin-login-selftest.spec.ts) 只使用本机模拟表单。设置 `ADMIN_OCR_OFFLINE_TEST=1` 时包含合成数字图片的真实 OCR 测试，与下面会登录的自检不同。

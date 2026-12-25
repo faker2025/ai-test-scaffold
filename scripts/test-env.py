@@ -7,6 +7,8 @@
   python scripts/test-env.py mcp-refresh          # 改过 test-env.toml 后一键生效：必要时重新生成 secrets.env，并停掉加载了旧密钥的 Playwright MCP（下次调用自动重启）；加 --dry-run 只预览
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
   python scripts/test-env.py save-admin-session   # 打开后台登录页（预填账号密码），手动输入验证码登录后自动保存登录态到 .playwright-mcp/storage/，供场景脚本复用
+  python scripts/test-env.py admin-login          # 没有窗口可操作时用，放后台运行：检查后台登录状态，失效时输出验证码图，等人看图回复。只限测试环境
+  python scripts/test-env.py admin-code [字符]     # 配合 admin-login：不带字符是看当前进展，带上发起人回复的字符就填进去登录
   python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password，可选 totp_secret、pay_password），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
   python scripts/test-env.py save-account cash_user --from <用户名>  # 把文件里已保存的会员设为默认付款会员，不用再输密码；账号键 user（收款会员）只需要 username
   python scripts/test-env.py check-accounts <场景名>  # 执行前检查账号是否配齐；缺少时列出缺哪些、怎么配（给 /qa 直接转述，不含密码）
@@ -397,6 +399,9 @@ def cmd_run(args: list[str]) -> int:
     child_env["TESTENV_NAME"] = name
     if env.get("production") is True:
         child_env["TESTENV_PRODUCTION"] = "true"
+    elif path.with_name("base.toml").is_file():  # 团队机器：后台由人看图登录一次，存在账号目录里共用，不自动识别验证码
+        child_env["ADMIN_SESSION_ONLY"] = "1"
+        child_env["ADMIN_STORAGE"] = str(path.resolve().parent / ".sessions" / f"admin-{name}")
     child_env.setdefault("PYTHON", sys.executable)  # 有的机器没有 python 命令，脚本沿用当前解释器
     print(f"[OK] 环境 {name}：已注入 {len(variables)} 个 TESTENV_* 变量（不显示值），运行：{' '.join(args)}", flush=True)
     return subprocess.run([exe, *args[1:]], env=child_env).returncode
@@ -466,6 +471,62 @@ def cmd_save_admin_session(args: list[str]) -> int:
     os.environ["SAVE_SESSION"] = "1"
     return cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
                     "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", "--headed", *args])
+
+
+ADMIN_LOGIN = Path(".playwright-mcp/admin-login")
+
+
+def admin_login_state() -> dict:
+    try:
+        return json.loads((ADMIN_LOGIN / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # 还没写出，或正在替换
+        return {}
+
+
+def cmd_admin_login(args: list[str]) -> int:
+    shutil.rmtree(ADMIN_LOGIN, ignore_errors=True)
+    ADMIN_LOGIN.mkdir(parents=True)
+    os.environ["SAVE_SESSION"] = "ask"
+    code = 1
+    try:
+        code = cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
+                        "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", *args])
+    finally:
+        if admin_login_state().get("status") not in ("done", "fail"):
+            (ADMIN_LOGIN / "state.json").write_text(json.dumps({"status": "fail", "text": "登录程序没有正常结束，看 admin-login 的输出"}), encoding="utf-8")
+    return code
+
+
+def cmd_admin_code(args: list[str], patience: float = 90) -> int:
+    """看 admin-login 的进展，或填入发起人回复的验证码。不回显验证码。"""
+    last = 0
+    if args:
+        state = admin_login_state()
+        if len(args) != 1 or not re.fullmatch(r"[A-Za-z0-9]{3,8}", args[0]):
+            print("[FAIL] 验证码应为 3 到 8 位字母或数字，没有提交。请发起人重新看图回复")
+            return 2
+        if state.get("status") != "ask":
+            print("[FAIL] 现在没有等待输入的验证码，先运行 admin-code 看进展")
+            return 2
+        last = state["n"]
+        temp = ADMIN_LOGIN / "answer.tmp"
+        temp.write_text(args[0], encoding="utf-8")
+        temp.replace(ADMIN_LOGIN / f"answer-{last}.txt")
+    end = time.time() + patience
+    while time.time() < end:
+        state = admin_login_state()
+        if state.get("status") == "done":
+            print(f"[OK] {state['text']}")
+            return 0
+        if state.get("status") == "fail":
+            print(f"[FAIL] {state['text']}")
+            return 1
+        if state.get("status") == "ask" and state["n"] > last:
+            print(f"[需要验证码] {'上一次没通过，这是新的图。' if state['n'] > 1 else ''}把这张图发到发起人的私聊，等本人回复：{state['image']}")
+            return 0
+        time.sleep(0.3)
+    print("[等待] 还没有结果，再运行 admin-code。仍然这样就看 admin-login 的输出")
+    return 0
 
 
 ACCOUNT_FIELDS = ("username", "password", "totp_secret", "pay_password")
@@ -662,6 +723,7 @@ def cmd_save_account(args: list[str]) -> int:
 def main(argv: list[str]) -> int:
     commands = {"show": cmd_show, "check": cmd_check, "playwright-secrets": cmd_playwright_secrets}
     sub = {"run": cmd_run, "totp": cmd_totp, "mcp-refresh": cmd_mcp_refresh, "save-admin-session": cmd_save_admin_session,
+           "admin-login": cmd_admin_login, "admin-code": cmd_admin_code,
            "save-account": cmd_save_account, "check-accounts": cmd_check_accounts}
     if argv and argv[0] in sub:
         try:

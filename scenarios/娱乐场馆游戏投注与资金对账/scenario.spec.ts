@@ -4,7 +4,7 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
-import { loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
+import { adminSession, loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
 import { baseline, enterVenue, leaveVenue, loginMember, reconcileWallet, recoverAll, reviewReturn, reviewZeroWallet, type Wallet } from './wallet';
 import { oddsLabels, policyAllowed, type Attempt, type Venue } from './model';
 import { amounts, describe, type Journal, ledgerRoot, localDay, localTime, planFrom, playOnce, requireSafe } from './run';
@@ -64,7 +64,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
       recheck = plan.mode === 'check' && !!journal?.outstanding.length && !plan.walletReviewed && !plan.resolution;
       // 预演和锁冲突不启动浏览器。后台经公司测试网络直连，前台沿用默认网络。
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
-      admin = await pc.newPage({ viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
+      admin = await pc.newPage({ ...adminSession(), viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
       if (front || recheck) {
         mobile = await openBrowser({ channel: 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
