@@ -8,7 +8,7 @@ import { lockRun } from '../_lib/run-lock';
 import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
-import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visitName, type Bet, type Check, type Visit } from './ai';
+import { Bridge, finalReport, frontCheck, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visitName, type Bet, type Check, type Visit } from './ai';
 import { Evidence, LoginFailed, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
@@ -99,6 +99,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           last.to = Math.max(last.to, entry.bet.at);
         }
       }
+      if (!checkAdmin) for (const v of visits) checks.set(v, '生产不查后台，请按下面的时间和金额到注单记录里核对');
     } else {
       const chosen = chooseJobs();
       const names = chosen.map(j => j.venue || j.kind + '（随机场馆）');
@@ -163,10 +164,11 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       for (const visit of visits.filter(v => /^(?:OP|EB)体育$/.test(registered(v) ?? '') && v.bets.length)) {
         try {
           const read = await betHistory(h5, registered(visit)!.startsWith('EB') ? 'EB' : 'OP');
-          let ids = new Map<Bet, string>();
+          let ids = new Map<Bet, string>(), extra: Visit['extra'];
           for (const end = Date.now() + 15_000; ids.size < visit.bets.length && Date.now() < end; await h5.waitForTimeout(1000)) {
-            ids = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))).ids;
+            ({ ids, extra } = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))));
           }
+          visit.extra = extra;
           for (const bet of visit.bets) if (ids.has(bet)) Object.assign(bet, { placed: true, order: ids.get(bet) });
           evidence.log(visitName(visit), ids.size < visit.bets.length ? 'WARN' : 'PASS', '「注单」页看到 ' + ids.size + '/' + visit.bets.length + ' 笔的注单号：' + [...ids.values()].join('、'));
         } catch (e) {
@@ -176,10 +178,12 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       // 前台一笔都没确认投出去，就不登录后台空等
       const sent = visits.some(toCheck);
       if (!sent) for (const v of visits) checks.set(v, v.bets.length ? '前台没看到注单号，没有查后台' : '没有投注');
-      const byHand = !checkAdmin;
+      // 生产不登录后台，结果以前台注单记录为准
+      const byRecord = !checkAdmin;
+      if (byRecord) for (const v of visits) checks.set(v, frontCheck(v));
       checkAdmin &&= sent;
       front = '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
-        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byHand && sent ? '。后台待人工核对' : '。没有已确认投出去的注单，不查后台，直接出报告');
+        (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byRecord ? '。已按前台注单记录核对，不查后台' : '。没有已确认投出去的注单，不查后台，直接出报告');
       await bridge.say('note', front);
     }
 

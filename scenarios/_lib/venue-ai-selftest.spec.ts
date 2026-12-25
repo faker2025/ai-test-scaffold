@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { betHistory, clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
 import { privateText } from '../娱乐场馆游戏投注与资金对账/evidence';
-import { finalReport, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
+import { finalReport, frontCheck, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
 
@@ -80,16 +80,60 @@ test('生产投注核不到金额时，AI 要再读一遍，两次一致才点',
   await page.setContent(page0);
   await page.frames()[1].waitForFunction('window.hits');
   const bets: number[] = [];
+  const cn = (ms: number) => new Date(ms + 288e5).toISOString().slice(0, 19).replace('T', ' ');
+  const row = { do: 'record' as const, stake: 3, time: cn(Date.now() + 5000) };
   const bridge = ai([{ do: 'pick', options }, { do: 'bet', stake: 2, ...go }, { do: 'bet', stake: 3, ...go },
-    { do: 'wait', seconds: 1 }, { do: 'bet', stake: 3, ...go }, { do: 'bet', stake: 3, ...go }, { do: 'finish' }]);
+    { do: 'wait', seconds: 1 }, { do: 'bet', stake: 3, ...go }, { do: 'bet', stake: 3, ...go },
+    // 没对上注单记录不能结束，旧注单和别的金额不算
+    { do: 'finish' }, { ...row, stake: 4 }, { ...row, time: cn(Date.now() - 600_000) }, { ...row, order: 'R100200' }, row, { do: 'finish' }]);
   const visit = await playVenue(page, 'PP电子', { bridge, count: 1, limit: 10, skip: [], settle: 0, real: true, random: () => 0,
     shot: async l => l + '.png', log: () => {}, record: b => bets.push(b.stake) });
   expect(bets).toEqual([3]);
   expect(await page.frames()[1].evaluate('window.hits')).toEqual(['a', 'go']);
   expect(bridge.asked.filter(t => t.includes('还没投注'))).toHaveLength(3);
-  const report = finalReport('t', 1, [visit], new Map(), []);
-  expect(report.ok).toBe(false);
-  expect(report.text).toMatch(/后台待核对[\s\S]*待核：.+「甲游戏」3 元/);
+  expect(bridge.asked[6]).toContain('还有 1 笔没看到注单号');
+  expect(bridge.asked[7]).toContain('还有 1 笔没看到注单号');
+  expect(bridge.asked[8]).toContain('对不上');
+  expect(bridge.asked[9]).toContain('对不上');
+  expect(bridge.asked[11]).toContain('现在不需要 record');
+  expect(visit.problem).toBeUndefined();
+  const report = finalReport('t', 1, [visit], new Map([[visit, frontCheck(visit)]]), []);
+  expect(report.ok).toBe(true);
+  expect(report.text).toMatch(/注单记录全部对上（未查后台）[\s\S]*「甲游戏」3 元，注单号 R100200（AI 读自截图 step-10）/);
+  const lost = { ...visit, bets: visit.bets.map(b => ({ ...b, order: undefined })) };
+  expect(finalReport('t', 1, [lost], new Map([[lost, frontCheck(lost)]]), []).text).toMatch(/前台完成，注单待核对[\s\S]*没对上 1 笔[\s\S]*待核：/);
+  // 记录里多出一笔，不能通过
+  const extra = { ...visit, extra: [{ id: 'R9', at: visit.from, amount: 3 }] };
+  expect(finalReport('t', 1, [extra], new Map([[extra, frontCheck(extra)]]), [])).toMatchObject({ ok: false, text: expect.stringContaining('注单记录多出 1 笔') });
+});
+
+test('注单记录核对只在生产生效，SIT、UAT 投完照旧结束', async ({ page }) => {
+  const play = async (venue: string, real: boolean, orders: boolean) => {
+    await page.setContent(`<body style="margin:0"><div>${venue}</div><div>全屏</div><button style="position:absolute;top:100px;width:100px;height:40px">甲桌</button>
+      <button style="position:absolute;top:200px;width:100px;height:40px" onclick="window.hits++;r.textContent='投注成功'">确认投注 1</button><p id=r style="position:absolute;top:300px"></p><script>window.hits=0</script>`);
+    if (orders) await page.evaluate(fakeOrders);
+    const bridge = ai([{ do: 'pick', options: [{ name: '甲桌', x: 50, y: 120 }] }, { do: 'bet', stake: 1, x: 50, y: 220 },
+      { do: 'record', time: '2026-12-25 21:05', stake: 1 }, { do: 'wait', seconds: 1 }, { do: 'finish' }]);
+    const visit = await playVenue(page, venue, { bridge, count: 1, limit: 20, skip: [], settle: 0, confirm: 500, real,
+      shot: async l => l, log: () => {}, record: () => {} });
+    return { visit, asked: bridge.asked };
+  };
+  // 页面有文字时脚本自己读
+  const live = (await play('EB真人', true, true)).visit;
+  expect(live).toMatchObject({ bets: [{ order: '202612210001' }], extra: [] });
+  expect(live.problem).toBeUndefined();
+  // OP、EB 体育留给平台「注单」页
+  const sport = (await play('EB体育', true, false)).visit;
+  expect(sport.problem).toBeUndefined();
+  expect(frontCheck(sport).missing).toHaveLength(1);
+  for (const orders of [true, false]) {
+    const { visit, asked } = await play('EB真人', false, orders);
+    expect(visit.problem).toBeUndefined();
+    expect(visit.extra).toBeUndefined();
+    expect(visit.bets[0].order).toBeUndefined();
+    expect(asked[2]).toContain('看清结果后用 finish 结束');
+    expect(asked[3]).toContain('现在不需要 record');
+  }
 });
 
 test('游戏有问题、AI 没有回应、步数用完都会结束并留下原因', async ({ page }) => {
