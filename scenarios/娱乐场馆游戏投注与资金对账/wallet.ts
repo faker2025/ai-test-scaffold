@@ -1,7 +1,9 @@
 // OP7 UAT 前台 S1/S2/S3/S5。金额单位为元，账变用分比较。这里没有手动转账或游戏提交操作。
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { env, totp } from '../_lib/testenv';
 import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
+import { clearToasts, installToastRecorder, readToasts } from '../_lib/toasts';
+import { LoginFailed, privateText, safeReason, scrub } from './evidence';
 import type { Attempt, Shot, Venue } from './model';
 import { isSports, openingAfterReturn, precision, slotDisplayMatches, sportsAfter, sportsEntryMatches,
   sportsOpening, units } from './accounting';
@@ -34,29 +36,34 @@ async function mine(page: Page, role = 'CASH_USER') {
 }
 
 export async function loginMember(page: Page, role = 'CASH_USER'): Promise<void> {
-  await installPopupGuard(page);
-  await openHomeAuth(page, base() + 'zh/', '登录');
-  requireSite(page);
-  const form = page.getByRole('textbox', { name: '请输入用户名', exact: true });
-  const password = page.getByRole('textbox', { name: '请输入密码', exact: true });
-  const payment = page.getByPlaceholder('请输入支付密码');
-  const verify = page.getByRole('button', { name: '验证并继续', exact: true });
-  const identity = text(page, '请选择一种已绑定的安全方式完成验证');
-  const code = page.getByRole('textbox', { name: '请输入验证码' }).last();
+  let at = '打开登录页';
   try {
+    await installToastRecorder(page);
+    await installPopupGuard(page);
+    await openHomeAuth(page, base() + 'zh/', '登录');
+    requireSite(page);
+    const form = page.getByRole('textbox', { name: '请输入用户名', exact: true });
+    const payment = page.getByPlaceholder('请输入支付密码');
+    const identity = text(page, '请选择一种已绑定的安全方式完成验证');
+    const code = page.getByRole('textbox', { name: '请输入验证码' }).last();
+    at = '用户名和密码';
     await form.fill(env(`TESTENV_ACCOUNTS_${role}_USERNAME`));
-    await password.fill(env(`TESTENV_ACCOUNTS_${role}_PASSWORD`));
+    await page.getByRole('textbox', { name: '请输入密码', exact: true }).fill(env(`TESTENV_ACCOUNTS_${role}_PASSWORD`));
+    await clearToasts(page);
     await page.getByRole('button', { name: '登录', exact: true }).nth(1).click();
     await expect.poll(async () => await payment.isVisible() || await identity.isVisible() || !await form.isVisible(),
       { timeout: 120_000 }).toBe(true);
     if (await payment.isVisible()) {
+      at = '支付密码';
       requireSite(page);
       await payment.fill(env(`TESTENV_ACCOUNTS_${role}_PAY_PASSWORD`));
-      await verify.click();
+      await page.getByRole('button', { name: '验证并继续', exact: true }).click();
       await expect(payment).toBeHidden({ timeout: 120_000 });
+      at = '支付密码验证之后';
     }
     await expect.poll(async () => await identity.isVisible() || !await form.isVisible(), { timeout: 120_000 }).toBe(true);
     if (await identity.isVisible()) {
+      at = '微软安全令牌';
       requireSite(page);
       await page.getByRole('button', { name: '微软安全令牌', exact: true }).click();
       await code.waitFor({ timeout: 30_000 });
@@ -65,14 +72,40 @@ export async function loginMember(page: Page, role = 'CASH_USER'): Promise<void>
       await expect(code).toBeHidden({ timeout: 120_000 });
     }
     await expect(form).toBeHidden({ timeout: 120_000 });
-  } catch {
-    for (const input of [code, payment, password, form]) {
-      if (await input.isVisible().catch(() => false)) await input.fill('', { timeout: 1000 }).catch(() => {});
-    }
-    throw Error('CP1-2 H5 会员登录或身份验证未完成，未重试');
+    at = '「我的」页核对会员';
+    await dismissPopups(page);
+    await mine(page, role);
+  } catch (e) {
+    throw await loginFailed(page, at, role, e);
   }
-  await dismissPopups(page);
-  await mine(page, role);
+}
+
+/** 写明卡在哪一步和页面提示，清空输入框后截图。不带输入值和原始报错 */
+export async function loginFailed(page: Page, at: string, role: string, e: unknown): Promise<LoginFailed> {
+  const missing = ({ 支付密码: 'PAY_PASSWORD', 微软安全令牌: 'TOTP_SECRET' } as Record<string, string>)[at];
+  const waiting = await page.getByRole('button', { name: '登录中...' }).isVisible().catch(() => false);
+  const tip = (await readToasts(page)).flatMap(t => t.split('\n')).map(t => t.trim())
+    .filter(t => /错误|失败|不正确|不存在|锁定|冻结|禁用|停用|频繁|过期|超时|维护|网络|稍后/.test(t)).at(-1);
+  const member = process.env[`TESTENV_ACCOUNTS_${role}_USERNAME`];
+  const why = missing && !process.env[`TESTENV_ACCOUNTS_${role}_${missing}`] ? '账号文件里没有配置'
+    : tip ? '页面提示「' + scrub(member ? tip.replaceAll(member, '***') : tip).slice(0, 60) + '」'
+    : waiting ? '按钮一直是「登录中...」，登录接口没有返回'
+    : /^(打开|「我的」)/.test(at) ? safeReason(e) : '页面没有给出提示';
+  const message = 'CP1-2 H5 会员登录未完成，未重试。卡在「' + at.replace(/[「」]/g, '') + '」：' + why;
+  const name = 'CP1-2 会员登录未完成.png';
+  try {
+    const inputs = page.locator('input:visible:not([type=checkbox]):not([type=radio])');
+    for (const input of await inputs.all()) await input.fill('', { timeout: 1000 }).catch(() => {});
+    // 有清不掉的输入值就不截图
+    if (await inputs.evaluateAll(list => list.some(i => (i as HTMLInputElement).value))) return new LoginFailed(message);
+    const mask = page.frames().flatMap(f => [f.locator('input'), f.getByText(/@/), ...privateText(f), ...(member ? [f.getByText(member)] : [])]);
+    const file = test.info().outputPath(name);
+    await page.screenshot({ path: file, mask, scale: 'css', timeout: 8500 });
+    await test.info().attach(name, { path: file, contentType: 'image/png' });
+    return new LoginFailed(message, name);
+  } catch {
+    return new LoginFailed(message);
+  }
 }
 
 function amount(value?: string): number | undefined {

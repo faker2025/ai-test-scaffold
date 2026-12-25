@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { strict as assert } from 'node:assert';
-import type { Page, Route } from '@playwright/test';
+import { test, type Page, type Route } from '@playwright/test';
+import { safeReason } from './evidence';
 import type { Attempt } from './model';
-import { baseline, enterVenue, findReturn, leaveVenue, loginMember, venueTail, reconcileWallet, recoverOpen, returnCleared, returnTotals,
+import { baseline, enterVenue, findReturn, leaveVenue, loginFailed, loginMember, venueTail, reconcileWallet, recoverOpen, returnCleared, returnTotals,
   transferAmounts } from './wallet';
 
 async function checkJourney(page: Page, at: number, ledger: string, stale = false) {
@@ -261,6 +262,23 @@ export async function checkWallet(page: Page) {
   await page.route('**/*', handler);
   try {
     Object.assign(process.env, fixture);
+    await loginMember(page);
+    // 登录没完成时写明卡在哪一步，截图前清空输入
+    delete process.env.TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD;
+    const stuck = await loginMember(page).then(() => undefined, e => e);
+    process.env.TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD = fixture.TESTENV_ACCOUNTS_CASH_USER_PAY_PASSWORD;
+    assert.equal(safeReason(stuck), 'CP1-2 H5 会员登录未完成，未重试。卡在「支付密码」：账号文件里没有配置');
+    assert.equal(stuck.shot, 'CP1-2 会员登录未完成.png');
+    assert.ok(test.info().attachments.some(a => a.name === stuck.shot && a.contentType === 'image/png'));
+    assert.equal(await page.getByRole('textbox', { name: '请输入密码', exact: true }).inputValue(), '');
+    const reason = async (at: string) => safeReason(await loginFailed(page, at, 'CASH_USER', Error('locator.fill: secret-x')));
+    assert.match(await reason('用户名和密码'), /页面没有给出提示/);
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button>登录中...</button>'));
+    assert.match(await reason('用户名和密码'), /一直是「登录中\.\.\.」/);
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<p>cash_user 密码错误，请稍后再试</p>'));
+    assert.match(await reason('用户名和密码'), /卡在「用户名和密码」：页面提示「\*\*\* 密码错误，请稍后再试」/);
+    assert.doesNotMatch(await reason('打开登录页'), /secret-x/);
+    await page.evaluate(() => sessionStorage.clear());
     await loginMember(page);
     assert.equal(await page.evaluate(() => sessionStorage.steps), '公告/入口/登录/支付验证/令牌/提交/');
     const shot = async () => {};

@@ -432,16 +432,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   // 弹窗兜底第 1 层：已登记弹窗（开启微软令牌、新手指引…）在每次操作前自动关闭，登记表见 _lib/popups.ts
   if (resume && loginOnly) {
     await seg('LOGIN', '登录已有账号', [], async () => {
-      const pay = page.getByPlaceholder('请输入支付密码'), token = page.getByText('请选择一种已绑定的安全方式完成验证');
-      let at = '用户名和密码'; // loginMember 出错时会清空输入框，记下走到了哪一步
-      try {
-        await loginMember(page, resume.roles[0]);
-      } catch (e) {
-        if (await pay.isVisible().catch(() => false)) at = resume.payPassword ? '支付密码' : '支付密码（账号文件里没有）';
-        else if (await token.isVisible().catch(() => false) || await page.getByRole('textbox', { name: '请输入验证码' }).last().isVisible().catch(() => false)) at = resume.totpSecret ? '微软安全令牌' : '微软安全令牌（账号文件里没有密钥）';
-        else if (!(await page.getByRole('textbox', { name: '请输入密码', exact: true }).isVisible().catch(() => false))) at = '打开登录页或「我的」页';
-        throw new Error(`${errorLine(e)}，停在「${at}」`);
-      }
+      await loginMember(page, resume.roles[0]); // 出错时写明卡在哪一步并附截图
       await checkpointShot(page, testInfo, 'CP1-2 我的页');
     });
   } else if (resume) {

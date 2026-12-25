@@ -9,7 +9,7 @@ import { envLabel, scaffoldVersion } from '../_lib/final-report';
 import { env } from '../_lib/testenv';
 import { orderDays, readOrderTable, validatedOrders } from './admin';
 import { Bridge, finalReport, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visitName, type Bet, type Check, type Visit } from './ai';
-import { Evidence, safeReason } from './evidence';
+import { Evidence, LoginFailed, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
@@ -224,6 +224,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       note('后台没有核对：' + safeReason(e));
     }
   } catch (e) {
+    if (e instanceof LoginFailed && e.shot) evidence.pictures.push(e.shot);
     note('中途停止：' + safeReason(e));
   } finally {
     await mobile?.close().catch(() => {});

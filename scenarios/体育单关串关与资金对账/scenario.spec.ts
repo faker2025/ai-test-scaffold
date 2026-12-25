@@ -52,7 +52,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
     account: process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME,
     next: '不要补投，发送 /qa 查单 体育单关串关与资金对账 ' + (plan.run || '<轮次>'),
   });
-  reportRow(info, { id: 'S1', name: '登录与准备', expected: '会员和后台都登录成功', match: '^(S1|cp-1|fail-1)(?!\\d)', ...skip });
+  reportRow(info, { id: 'S1', name: '登录与准备', expected: '会员和后台都登录成功', match: '^(S1|CP1|cp-1|fail-1)(?!\\d)', ...skip });
   if (plan.mode !== 'check') for (const provider of scope) for (const kind of kinds) reportRow(info, {
     id: labelOf(provider, kind), name: review ? '填写注单，不投注' : '投注 ' + plan.amount + ' 元',
     expected: review ? '能填好注单，不提交' : '提交一次，前台受理，体育余额减少 ' + plan.amount,

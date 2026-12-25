@@ -13,9 +13,14 @@ export function scrub(text: string) {
   return text.replace(/https?:\S+|PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{6,}|[A-Za-z0-9_-]{25,}/gi, '…').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
 }
 
+// 会员登录没完成。message 由 wallet.ts 用固定步骤名和脱敏后的页面提示拼成，可以直接写进报告；shot 是截图文件名。
+export class LoginFailed extends Error {
+  constructor(message: string, readonly shot?: string) { super(message); }
+}
+
 // 报告只留简短错误，避免把原始页面、动态码、网址或输入值写进记录。页面操作失败时写明卡在哪个元素。
 export function safeReason(e: unknown): string {
-  if (e instanceof BrokenRound) return e.message;
+  if (e instanceof BrokenRound || e instanceof LoginFailed) return e.message;
   const full = e instanceof Error ? e.message.replace(/\x1b\[[\d;]*m/g, '') : '';
   const first = full.split('\n', 1)[0];
   if (/[\u4e00-\u9fa5]/.test(first) && !/密码|验证码|令牌|输入值|用户名|locator\.|expect\(/i.test(first)) {
