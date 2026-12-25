@@ -343,6 +343,43 @@ test('OP电竞没填金额或低于最低额都不点投注', async ({ page }) =
   expect(visit.problem).toBeUndefined();
 });
 
+test('OP体育金额框被键盘挡住也能拦低于最低额，灰按钮不点', async ({ page }) => {
+  await page.setContent(`<body style="margin:0"><div>OP体育</div><div>全屏</div><button style="position:absolute;top:100px;width:100px;height:40px">1.89</button>
+    <input class="match-fund" placeholder="限额 10-50,000" style="position:absolute;top:150px;height:30px"><div style="position:absolute;top:150px;width:393px;height:45px;background:#eee">键盘</div>
+    <div id=go class="btn disabled" style="position:absolute;top:200px;width:100px;height:40px" onclick="window.hits=(window.hits||0)+1;r.textContent='投注成功'"><span>投注</span></div><p id=r style="position:absolute;top:300px"></p>`);
+  const fill = (value: string, grey = true) => page.evaluate(([v, g]) => {
+    document.querySelector('input')!.value = v as string;
+    document.querySelector('#go')!.className = g ? 'btn disabled' : 'btn';
+  }, [value, grey] as const);
+  const bet: Action = { do: 'bet', stake: 10, x: 20, y: 220 };
+  const bridge = ai([{ do: 'pick', options: [{ name: '甲 vs 乙', x: 50, y: 120 }] }, bet, { ...bet, stake: 1 }, bet, bet, { do: 'finish' }]);
+  const ask = bridge.ask;
+  // 第 3 步起已填 1 元，第 4 步填了 10 元但按钮还是灰的，第 5 步按钮可点
+  bridge.ask = async text => {
+    const n = bridge.asked.length + 1;
+    if (n >= 3) await fill(n === 3 ? '1' : '10', n < 5);
+    return ask(text);
+  };
+  const visit = await playVenue(page, 'OP体育', { bridge, count: 1, limit: 20, skip: [], settle: 0, confirm: 0, shot: async l => l, log: () => {}, record: () => {} });
+  for (const [i, why] of [[1, '当前注单最低 10 元'], [2, '金额没填'], [3, '最低 10 元，还没投注'], [4, '投注按钮是灰的']] as const) expect(bridge.asked[i]).toContain(why);
+  expect(await page.evaluate('window.hits')).toBe(1);
+  expect(visit).toMatchObject({ bets: [{ stake: 10, placed: true }] });
+  expect(visit.problem).toBeUndefined();
+});
+
+test('电子进了游戏却报没画面时，先要求看截图，看过还不行才重试', async ({ page }) => {
+  await page.setContent(`<div>财神</div><div>全屏</div><button style="position:absolute;top:100px;width:100px;height:40px">财神</button>`);
+  const blank: Action = { do: 'problem', reason: '只有顶栏' };
+  const bridge = ai([{ do: 'pick', options: [{ name: '财神', x: 50, y: 120 }] }, blank, blank, blank]);
+  // 标题先是场馆名，抽中后变成游戏名
+  await page.evaluate(() => { const t = document.querySelector('div')!; t.textContent = 'PP电子'; document.querySelector('button')!.onclick = () => { t.textContent = '财神'; }; });
+  const visit = await playVenue(page, 'PP电子', { bridge, count: 1, limit: 20, skip: [], settle: 0, random: () => 0, shot: async l => l, log: () => {}, record: () => {} });
+  expect(bridge.asked[1]).toContain('必须用看图工具打开截图');
+  expect(bridge.asked[2]).toContain('先用看图工具打开这一步的截图');
+  expect(bridge.asked[3]).toContain('先重试一次');
+  expect(visit.problem).toBe('只有顶栏');
+});
+
 test('截图打码盖住手机号、IP 和会员编号，不盖注单号、数字键盘和赔率', async ({ page }) => {
   await page.setContent(`<div id=pad>${[...'1234567890'].map(n => `<b>${n}</b>`).join('')}<b>00</b></div><div id=odds><i>9.50</i><i>1.17</i><i>9.80</i></div>
     <p id=phone>13800001111</p><p>单号 <i id=phone2>13800001111</i></p><p id=order>单号 123456789012<br>已结算</p><div>订单号码：<i id=order2>123456789013</i></div><p id=ip>10.0.0.1</p><p id=player>PLAYER123</p>`);

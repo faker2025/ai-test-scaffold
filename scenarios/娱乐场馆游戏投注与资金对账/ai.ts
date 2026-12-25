@@ -94,21 +94,26 @@ export async function visibleItems(page: Page) {
   return all.flat().filter(i => i.x >= 0 && i.y >= 0 && i.x < size.width && i.y < size.height).slice(0, 150);
 }
 
-// 该坐标最上层按钮的文字，逐层进入 iframe
-async function labelAt(page: Page, { x, y }: Point) {
+// 该坐标最上层的元素，逐层进入 iframe
+async function elementAt(page: Page, { x, y }: Point) {
   let frame: Frame = page.mainFrame(), left = 0, top = 0;
   for (;;) {
     const el = (await frame.evaluateHandle(([a, b]) => document.elementFromPoint(a, b), [x - left, y - top])).asElement();
-    if (!el) return '';
+    if (!el) return;
     const inner = await el.contentFrame();
-    if (!inner) {
-      return el.evaluate(n => (((n as Element).closest('button,a,[role=button]') ?? n) as HTMLElement).innerText?.replace(/\s+/g, ' ').trim() ?? '');
-    }
+    if (!inner) return el;
     const box = await el.boundingBox();
-    if (!box) return '';
+    if (!box) return;
     [frame, left, top] = [inner, box.x, box.y];
   }
 }
+const labelAt = async (page: Page, p: Point) => await (await elementAt(page, p))?.evaluate(n =>
+  (((n as Element).closest('button,a,[role=button]') ?? n) as HTMLElement).innerText?.replace(/\s+/g, ' ').trim() ?? '') ?? '';
+// shortcut: 只认 disabled 属性和类名，只靠颜色变浅的认不出，遇到再按场馆加
+const greyAt = async (page: Page, p: Point) => await (await elementAt(page, p))?.evaluate(n => {
+  const at = n as Element, button = at.closest('button,a,[role=button]') ?? at;
+  return [at, button, button.parentElement].some(e => e?.matches(':disabled,[aria-disabled=true]') || /(?:^|[\s_-])disabled?(?:\s|$)/.test(e?.getAttribute('class') ?? ''));
+}) ?? false;
 
 // 点的是哪个场馆卡片：文字和场馆同名，或取最上面一张图片的路径
 async function cardAt(page: Page, { x, y }: Point, venue: string, kind?: string): Promise<{ img?: string } | undefined> {
@@ -145,6 +150,15 @@ function limitShown(items: readonly { text: string }[], kind?: string) {
   for (const { text } of items) {
     const range = /(?:^|限额|\])\s*(\d[\d,]*)\s*-\s*(\d[\d,]{2,})$/.exec(text);
     if (range) return Number(range[1].replace(/,/g, ''));
+  }
+}
+// OP 体育的金额框会被数字键盘挡住，画面文字里没有它，直接读输入框。填了金额后限额仍在 placeholder 里
+async function opFund(page: Page) {
+  for (const frame of page.frames()) {
+    const fund = frame.locator('input.match-fund:visible');
+    if (await within(fund.count(), 0) === 1) {
+      return within(fund.evaluate(n => ({ text: (n as HTMLInputElement).placeholder, value: (n as HTMLInputElement).value.trim() })), undefined);
+    }
   }
 }
 // 电竞投注后会跳到「未结算」列表，列表里有本次时间和金额的注单就是投成了
@@ -317,7 +331,8 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
   let unseen: number | undefined;
   let retried = 0, picksAtRetry = 0, reentered = false;
   const steps = o.maxSteps ?? 45;
-  let opened = 0, least = 0, startLeft = 0;
+  let opened = 0, least = 0, startLeft = 0, looked = 0;
+  const fundShown = async () => visit.venue === 'OP体育' ? await opFund(page) : undefined;
   const orders = new Map<string, Row>();
   for (let step = 1; step <= steps; step++) {
     // 说明类弹窗只有「知道了」可点，脚本直接关，游戏内的也算
@@ -341,7 +356,10 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
     const picture = await o.shot('step-' + step).catch(() => '截图失败，先看文字');
     const items = await visibleItems(page);
     const title = await gameTitle(page);
-    if (/^OP(?:体育|电竞)$/.test(visit.venue)) least = limitShown(items, kindOf()) ?? least;
+    if (/^OP(?:体育|电竞)$/.test(visit.venue)) {
+      const fund = await fundShown();
+      least = limitShown(fund ? [fund] : items, kindOf()) ?? least;
+    }
     const left = o.count - visit.bets.length;
     // 彩票没有明确的成功提示，要在投注记录里看到本次的注单号
     if (['彩票', '电竞'].includes(kindOf() ?? '') && visit.bets.some(b => !b.order)) {
@@ -365,7 +383,8 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
         : '已投满。看清结果后用 finish 结束，不要再投。',
       ...(left && ['体育', '电竞'].includes(kindOf() ?? '') ? ['提示：先进「早盘」再列比赛，不选滚球。点赔率后先用数字键填金额，金额框里像「10-200,000」的是限额，不是已填的金额。' +
         (least ? '当前注单最低 ' + least + ' 元。' : '')] : []),
-      ...(left && kindOf() === '电子' ? ['提示：抽中后会先到游戏详情页，点「真钱游戏」才进入游戏，试玩不算。']
+      ...(left && kindOf() === '电子' ? ['提示：抽中后会先到游戏详情页，点「真钱游戏」才进入游戏，试玩不算。' +
+        (title ? '游戏画面是一张图，下面的文字里没有游戏内容，不代表没加载，必须用看图工具打开截图，从图上读余额、投注额和按钮位置。截图显示「请旋转设备」说明只能横屏玩，返回列表重新 pick 换一个。' : '')]
         : left && kindOf() === '彩票' ? ['提示：玩法说明、盈利上限这类说明页不是故障，关闭或返回后继续选号、填金额。抽中的不能投就换一个彩种重新 pick。'] : []),
       ...(feedback ? ['上一步：' + feedback] : []),
       ...(title ? ['当前游戏页标题：' + scrub(title).slice(0, 40)] : []),
@@ -452,11 +471,14 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           if (sport) {
             requireSafe(!label || submitLabel.test(label), '这个位置是「' + label.slice(0, 20) + '」，不是投注按钮，还没投注。选好赔率、填好金额后再点投注按钮');
             if (/^OP(?:体育|电竞)$/.test(visit.venue)) {
-              requireSafe(limitShown(await visibleItems(page), sport) === undefined, '金额框还显示限额，说明金额没填，还没投注。先填金额');
+              const fund = await fundShown();
+              if (fund) least = limitShown([fund], sport) ?? least;
+              requireSafe(fund ? fund.value : limitShown(await visibleItems(page), sport) === undefined, '金额框还显示限额，说明金额没填，还没投注。先填金额');
               requireSafe(action.stake >= least, '最低 ' + least + ' 元，还没投注。先清掉原来的金额再重新填');
             }
             requireSafe(!await hasReceipt(page), '上一笔的结果窗还开着，先关掉再投');
           }
+          requireSafe(!await within(greyAt(page, p), false), '投注按钮是灰的，点了没用，还没投注。核对金额是否低于最低额、有没有选好玩法，改好再投');
           const seen = await stakeSeen(page, action.stake);
           // 生产投注前，脚本核不到金额时让 AI 对着新截图再读一遍，两次一致才点
           if (o.real && !seen && unseen !== action.stake) {
@@ -503,6 +525,12 @@ export async function playVenue(page: Page, venue: string, o: Options): Promise<
           return end();
         case 'problem':
           requireSafe(typeof action.reason === 'string' && action.reason.trim(), 'problem 需要 reason');
+          // 电子的画面没有文字，AI 容易只看文字就说没加载。每次抽中先让它看一次图
+          if (kindOf() === '电子' && title && !visit.bets.length && visit.picks.length > looked) {
+            looked = visit.picks.length;
+            feedback = '先用看图工具打开这一步的截图再下结论，不要只看文字。图上有余额、投注额或转盘就是已经加载，照图用 bet 投注。显示「请旋转设备」就返回列表，重新 pick 换一个。图上确实没有游戏再发 problem';
+            break;
+          }
           // 场馆已经打开却没再抽游戏，说明没有真的重试，再拦一次
           if (retried === 1 && reentered && !visit.bets.length && visit.picks.length === picksAtRetry) {
             retried++;
