@@ -12,7 +12,7 @@
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
 import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
-import { fillAccountPage, fillIdentityPage, IDENTITY } from '../_lib/register-form';
+import { fillAccountPage, fillIdentityPage, handleRegisterCaptcha, IDENTITY } from '../_lib/register-form';
 import { envLabel, failLevel, reportMeta, reportRow } from '../_lib/final-report';
 import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
@@ -494,6 +494,11 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
     await clearToasts(page);
     submitting();
     await page.getByRole('button', { name: '注册', exact: true }).nth(1).click();
+    // 生产注册可能弹「请输入图案的值」图形验证码：本地脚本自动识别、填写并提交，失败换一张重试
+    await handleRegisterCaptcha(page, {
+      isDone: () => page.getByRole('textbox', { name: front ? '请输入证件上的姓名' : '请输入用户名', exact: true }).isHidden(),
+      onProgress: (text) => console.log(text),
+    });
     await toast('CP1-1', '注册成功');
     await expect(page.getByRole('textbox', { name: front ? '请输入证件上的姓名' : '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
     saveNew(''); // 此时还没有支付密码

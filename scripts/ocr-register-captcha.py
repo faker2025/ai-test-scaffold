@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""识别注册页的图形算术验证码（「请输入图案的值」），输出算式和答案。
+
+  python scripts/ocr-register-captcha.py <图片文件>
+  … | python scripts/ocr-register-captcha.py --stdin --json
+  python scripts/ocr-register-captcha.py --check
+
+输入可以是验证码画布本身，也可以是包含弹层的整页截图：脚本会先找最大的浅色画布区域。
+识别思路：用笔画粗细把粗线符号和细线/圆环噪声分开，按颜色抠出每个符号，
+数字交给 ddddocr，运算符按几何形状判断，最后安全求值。
+
+退出码：0 成功；2 用法错误；3 缺少依赖；4 识别不可用（结构不符合算式）。
+识别结果只在内存中返回给调用方，不落盘、不打印答案。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+EXIT_OK, EXIT_USAGE, EXIT_NO_ENGINE, EXIT_UNUSABLE = 0, 2, 3, 4
+OCR_DIGIT_CONFUSION = {
+    "o": "0", "O": "0", "D": "0", "Q": "0",
+    "l": "1", "I": "1", "i": "1", "|": "1",
+    "Z": "2", "z": "2",
+    "S": "5", "s": "5",
+    "G": "6", "b": "6",
+    "T": "7",
+    "B": "8",
+    "g": "9", "q": "9",
+}
+
+
+class CaptchaError(Exception):
+    def __init__(self, message: str, code: int = EXIT_UNUSABLE):
+        super().__init__(message)
+        self.code = code
+
+
+def fail(message: str, code: int) -> int:
+    print(f"[FAIL] {message}", file=sys.stderr)
+    return code
+
+
+def load_engine():
+    try:
+        import cv2  # noqa: F401, PLC0415
+        import ddddocr  # noqa: PLC0415
+        import numpy as np  # noqa: F401, PLC0415
+    except ModuleNotFoundError as e:
+        raise CaptchaError(
+            "缺少依赖：运行 pip install -r scripts/requirements-ocr.txt "
+            "（需要 ddddocr、opencv-python、numpy）",
+            EXIT_NO_ENGINE,
+        ) from e
+    engine = ddddocr.DdddOcr(show_ad=False, beta=True)
+    return engine
+
+
+def read_image_bytes(args: argparse.Namespace) -> bytes:
+    if args.stdin:
+        data = sys.stdin.buffer.read()
+        if not data:
+            raise CaptchaError("标准输入为空", EXIT_USAGE)
+        return data
+    path = Path(args.image).expanduser()
+    if not path.is_file():
+        raise CaptchaError(f"图片文件不存在：{path}", EXIT_USAGE)
+    return path.read_bytes()
+
+
+def decode_image(cv2, np, data: bytes):
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise CaptchaError("无法解码图片（支持 PNG / JPEG）", EXIT_UNUSABLE)
+    return img
+
+
+def find_canvas(cv2, np, img):
+    """从整页截图里找到验证码白色画布；已经是画布时直接返回原图。"""
+    h, w = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    white_ratio = float((gray > 235).mean())
+    if white_ratio > 0.55 and h >= 80 and w >= 120:
+        return img
+    white = (gray > 200).astype(np.uint8)
+    kx = max(3, int(w * 0.015)) | 1
+    ky = max(3, int(h * 0.015)) | 1
+    closed = cv2.morphologyEx(white, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (kx, ky)))
+    n, _labels, stats, _ = cv2.connectedComponentsWithStats(closed, 4)
+    best = None
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if cw < w * 0.25 or ch < h * 0.15:
+            continue
+        aspect = cw / max(1, ch)
+        if not (1.0 <= aspect <= 3.5):
+            continue
+        if best is None or area > best[0]:
+            best = (area, int(x), int(y), int(cw), int(ch))
+    if best is None:
+        return img
+    _, x, y, cw, ch = best
+    return img[y : y + ch, x : x + cw]
+
+
+def safe_eval(expr: str) -> float:
+    """只允许数字和四则运算的 AST 求值，不用 eval。"""
+    node = ast.parse(expr, mode="eval")
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = ev(n.operand)
+            return v if isinstance(n.op, ast.UAdd) else -v
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Add):
+                return a + b
+            if isinstance(n.op, ast.Sub):
+                return a - b
+            if isinstance(n.op, ast.Mult):
+                return a * b
+            if b == 0:
+                raise CaptchaError("算式除数为 0")
+            return a / b
+        raise CaptchaError("算式包含不支持的符号")
+
+    return ev(node)
+
+
+def classify_operator(np, mask, canvas_h: int) -> str:
+    """按符号形状判断运算符（数字交给 OCR，不进这里）。"""
+    ys, xs = np.where(mask > 0)
+    if len(xs) == 0:
+        raise CaptchaError("运算符区域为空")
+    crop = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    h, w = crop.shape
+    aspect = w / h
+    if aspect >= 1.8 and h <= max(8, canvas_h * 0.05):
+        return "-"
+    rows = crop.sum(axis=1) / 255
+    cols = crop.sum(axis=0) / 255
+    cy, cx = h // 2, w // 2
+    center = crop[max(0, cy - 2) : cy + 3, max(0, cx - 2) : cx + 3].mean() > 127
+    if aspect < 0.65 and rows.max() > w * 0.6 and center:
+        return "/"
+    if aspect >= 0.65 and aspect <= 1.6 and center and rows.max() > w * 0.6 and cols.max() > h * 0.6:
+        return "+"
+    if aspect >= 0.65 and aspect <= 1.6 and center:
+        return "*"
+    raise CaptchaError("无法识别运算符")
+
+
+def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
+    img = decode_image(cv2, np, data)
+    canvas = find_canvas(cv2, np, img)
+    h, w = canvas.shape[:2]
+    if h < 60 or w < 100:
+        raise CaptchaError("验证码图片太小")
+    # 小图放大到约 1086 宽，保证笔画粗细阈值和 OCR 都稳定
+    if w < 800:
+        scale = 1086 / w
+        canvas = cv2.resize(canvas, (1086, int(round(h * scale))), interpolation=cv2.INTER_CUBIC)
+        h, w = canvas.shape[:2]
+
+    fg = (np.min(canvas, axis=2) < 235).astype(np.uint8)
+    dist = cv2.distanceTransform(fg, cv2.DIST_L2, 5)
+    core = (dist >= h * 0.0175).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(core, 8)
+
+    comps = []
+    min_area = max(6, w * h * 0.0003)
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if area >= min_area:
+            comps.append([int(x), int(y), int(cw), int(ch), int(area), int(i)])
+    if len(comps) < 3:
+        raise CaptchaError("没有检出足够的符号")
+    primary = max(comps, key=lambda c: c[4])
+    center_y = primary[1] + primary[3] / 2
+    comps = [c for c in comps if abs((c[1] + c[3] / 2) - center_y) <= h * 0.035]
+    comps.sort(key=lambda c: c[0])
+    if len(comps) < 3:
+        raise CaptchaError("没有检出同一行的算式符号")
+
+    hsv = cv2.cvtColor(canvas, cv2.COLOR_BGR2HSV)
+    padded = max(8, int(h * 0.06))
+    symbols = []
+    for x, y, cw, ch, _area, label in comps:
+        hue = int(np.median(hsv[labels == label][:, 0]))
+        x0, y0 = max(0, x - padded), max(0, y - padded)
+        x1, y1 = min(w, x + cw + padded), min(h, y + ch + padded)
+        crop_hsv = hsv[y0:y1, x0:x1]
+        dh = np.abs(crop_hsv[:, :, 0].astype(int) - hue)
+        dh = np.minimum(dh, 180 - dh)
+        color = ((dh < 20) & (crop_hsv[:, :, 1] > 45) & (crop_hsv[:, :, 2] < 250)).astype(np.uint8)
+        # 只保留与当前粗笔画连通的颜色区域，去掉同色但不相连的噪声
+        nn, ll, _ss, _ = cv2.connectedComponentsWithStats(color, 8)
+        core_crop = labels[y0:y1, x0:x1] == label
+        keep = set(np.unique(ll[core_crop])) - {0}
+        if not keep:
+            continue
+        glyph = np.isin(ll, list(keep)).astype(np.uint8)
+        binary = np.full(glyph.shape, 255, np.uint8)
+        binary[glyph > 0] = 0
+        up = cv2.resize(binary, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
+        ok, enc = cv2.imencode(".png", up)
+        if not ok:
+            raise CaptchaError("验证码符号编码失败")
+        result = ocr.classification(enc.tobytes(), probability=True)
+        if isinstance(result, dict):
+            text = str(result.get("text", "")).strip()
+            ocr_conf = float(result.get("confidence", 0.0))
+        else:
+            text = str(result).strip() if result is not None else ""
+            ocr_conf = 1.0
+        digit = text if re.fullmatch(r"\d+", text) else OCR_DIGIT_CONFUSION.get(text)
+        symbols.append(
+            {
+                "text": text,
+                "digit": digit,
+                "conf": ocr_conf,
+                "bbox": (x, y, cw, ch),
+                "mask": glyph,
+                "hue": hue,
+            }
+        )
+    if len(symbols) < 3:
+        raise CaptchaError("符号提取失败")
+
+    # 最后一个符号通常是问号，倒数第二个是等号；保留前面的算式部分
+    expr_tokens: list[str] = []
+    digit_conf = []
+    for sym in symbols[:-2]:
+        if sym["digit"]:
+            expr_tokens.append(sym["digit"])
+            digit_conf.append(float(sym.get("conf", 0.8)))
+            continue
+        op = classify_operator(np, sym["mask"], h)
+        expr_tokens.append("×" if op == "*" else "÷" if op == "/" else op)
+    if not expr_tokens or not any(t.isdigit() for t in expr_tokens):
+        raise CaptchaError("算式里没有识别出数字")
+    expr = "".join(expr_tokens)
+    eval_expr = expr.replace("×", "*").replace("÷", "/")
+    value = safe_eval(eval_expr)
+    if isinstance(value, float) and abs(value - round(value)) < 1e-9:
+        value = int(round(value))
+    elif isinstance(value, float):
+        value = round(value, 4)
+    confidence = min(digit_conf) if digit_conf else 0.0
+    if confidence < min_conf:
+        raise CaptchaError(f"识别置信度 {confidence:.3f} 低于 {min_conf}")
+    return {"text": expr, "answer": str(value), "confidence": round(confidence, 4), "engine": "pattern-captcha"}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ocr-register-captcha.py", description="识别注册图形算术验证码")
+    parser.add_argument("image", nargs="?", help="图片文件路径（--stdin 时省略）")
+    parser.add_argument("--stdin", action="store_true", help="从标准输入读图片字节")
+    parser.add_argument("--json", action="store_true", help="输出 JSON（默认只输出答案）")
+    parser.add_argument("--min-conf", type=float, default=0.5, help="最低置信度，默认 0.5")
+    parser.add_argument("--check", action="store_true", help="只检查依赖")
+    args = parser.parse_args(argv)
+    if not args.check and not args.stdin and not args.image:
+        parser.print_usage(sys.stderr)
+        return fail("需要图片路径或 --stdin", EXIT_USAGE)
+
+    started = time.time()
+    try:
+        ocr = load_engine()
+        if args.check:
+            print("[OK] 注册图形验证码识别依赖就绪")
+            return EXIT_OK
+        import cv2  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+        result = recognize(cv2, np, ocr, read_image_bytes(args), args.min_conf)
+    except CaptchaError as e:
+        return fail(str(e), e.code)
+    except Exception as e:  # ddddocr / OpenCV 对坏图抛的异常类型不固定
+        return fail(f"识别失败（{type(e).__name__}）", EXIT_UNUSABLE)
+
+    result["ms"] = int((time.time() - started) * 1000)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(result["text"])
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -16,7 +16,7 @@
 | CI | 资产规范校验 | GitHub Actions / 等价流水线 | 见 `.github/workflows/validate-assets.yml` |
 | Web 执行 | PC Web / H5 模拟执行用例 | Playwright MCP（仓库根目录 `.mcp.json` 已配置 `playwright-pc` / `playwright-h5`，需 Node.js） | 改过 `test-env.toml` 后运行 `python scripts/test-env.py mcp-refresh`（重新生成密钥并自动重启 MCP）；AI 用 `show` 读配置、密码框填密钥名；`.playwright-mcp/` 不入库 |
 | 场景回归 | 录制业务链路，整理成场景，按场景执行或跑回归脚本 | Playwright codegen 录制 + `@playwright/test`（`package.json`，`npm install`） | 原始录制不入库；脚本用 `python scripts/test-env.py run` 注入账号，见 [scenarios/README.md](scenarios/README.md) |
-| 图形验证码 | 识别登录页图片验证码，解除后台登录的人工卡点 | ddddocr（`pip install -r scripts/requirements-ocr.txt`）+ Playwright 元素截图 | 只在测试环境、只用于登录；识别结果不落盘，见 [rules/security-boundary.md](rules/security-boundary.md) §6 |
+| 图形验证码 | 识别登录页图片验证码（测试环境）和注册页「请输入图案的值」 | ddddocr（`pip install -r scripts/requirements-ocr.txt`）+ Playwright 截图；注册用 `scripts/ocr-register-captcha.py` | 本地识别、不联网、不调第三方；识别结果只在当步填写、不落盘，见 [rules/security-boundary.md](rules/security-boundary.md) §6 |
 | 交互原型 | 操作原型，梳理页面跳转与交互逻辑 | Playwright MCP（与 Web 执行共用 `playwright-pc` / `playwright-h5`） | 原型登录或访问密码由测试人员输入；只读操作，见 [docs/tool-integration.md](docs/tool-integration.md) |
 | 设计稿 | 读取 Figma 设计稿，对照 PRD | Figma MCP（`.mcp.json` 已登记官方远程服务 `figma`） | 首次使用在 AI 工具中登录授权；只用读取工具，见 [docs/tool-integration.md](docs/tool-integration.md) |
 | 采集 / 执行 | 拿事实、接口与安卓真机执行 | apps：web-record · api-record · device-record · api-cli · android-cli · report-generate-html | 接入方式见 [docs/tool-integration.md](docs/tool-integration.md) |

@@ -1,4 +1,4 @@
-# 图形验证码 OCR（scripts/ocr-captcha.py）的依赖。
+# 图形验证码 OCR（scripts/ocr-captcha.py、scripts/ocr-register-captcha.py）的依赖。
 # 安装：pip install -r scripts/requirements-ocr.txt
 # ddddocr 自带 ONNX 模型，识别时不联网；onnxruntime / opencv-python 由它带入。
 # 版本固定：换版本后需重跑 scenarios/_lib/captcha-selftest.spec.ts 复核识别效果。

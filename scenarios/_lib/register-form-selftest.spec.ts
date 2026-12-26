@@ -1,7 +1,7 @@
 // 两页注册表单自检：离线页面，不访问任何环境。
 //   npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/register-form-selftest.spec.ts" --project=h5
 import { expect, test, type Page } from '@playwright/test';
-import { fillAccountPage, fillIdentityPage, IDENTITY } from './register-form';
+import { fillAccountPage, fillIdentityPage, handleRegisterCaptcha, IDENTITY } from './register-form';
 
 // 结构照 2026-12-26 生产快照：国家是一列按钮，点了就收起；日期是默认停在 18 年前当天的三列滚轮，底部另有同名「注册」
 const setup = (page: Page, broken = false) => page.setContent(`<body>
@@ -41,4 +41,47 @@ test('两页都填好，回显正确，不点任何「注册」', async ({ page 
 test('出生日期回显不对就停下', async ({ page }) => {
   await setup(page, true);
   await expect(fill(page)).rejects.toThrow('回显的不是 1990-01-01');
+});
+
+// 生产注册提交时可能弹出图形验证码「请输入图案的值」：自动识别、填写并提交。
+const withCaptcha = (page: Page) => page.setContent(`<body>
+  <div id=p2><input placeholder="请输入证件上的姓名"><button onclick="showCaptcha()">注册</button></div>
+  <div id=cap hidden><h3>请输入图案的值</h3><input placeholder="请输入"><button onclick="solve()">提交</button></div>
+  <script>
+    window.hits = [];
+    window.showCaptcha = () => { cap.hidden = false; };
+    window.solve = () => {
+      const value = cap.querySelector('input').value;
+      hits.push(value);
+      if (value === '0') { cap.hidden = true; p2.hidden = true; }
+    };
+  </script></body>`);
+
+test('注册出现图形验证码，自动识别并提交，通过后继续', async ({ page }) => {
+  await withCaptcha(page);
+  await page.getByRole('button', { name: '注册' }).click();
+  const progress: string[] = [];
+  const handled = await handleRegisterCaptcha(page, {
+    isDone: async () => page.locator('#p2').isHidden(),
+    detectMs: 2_000,
+    settleMs: 1_000,
+    recognize: async () => '0',
+    onProgress: (text) => progress.push(text),
+  });
+  expect(handled).toBe(true);
+  expect(progress).toEqual(['[注册验证码] 第 1/3 次自动识别']);
+  expect(await page.evaluate('hits')).toEqual(['0']);
+});
+
+test('注册图形验证码识别答案不对，重试后仍失败就报错', async ({ page }) => {
+  await withCaptcha(page);
+  await page.getByRole('button', { name: '注册' }).click();
+  await expect(handleRegisterCaptcha(page, {
+    isDone: async () => page.locator('#p2').isHidden(),
+    detectMs: 2_000,
+    settleMs: 300,
+    maxAttempts: 2,
+    recognize: async () => '9',
+  })).rejects.toThrow(/自动识别 2 次未通过/);
+  expect(await page.evaluate('hits')).toEqual(['9', '9']);
 });

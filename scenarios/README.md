@@ -86,6 +86,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 - 生产的 `h5_url` 可以填会自动跳转的入口（如 `https://www.…`）。脚本先等它跳到有「登录」「注册」按钮的首页，之后都用实际域名，日志里会写 `[入口] … 跳转到 …`
 - 注册绑定的银行卡、虚拟币地址是编造的。**生产提现单不要审核通过**，否则可能真的出款，且追不回来
 - 存款只生成订单，不付款。真实姓名提交后不能改
+- 生产注册点「注册」后可能弹出图形验证码「请输入图案的值」。脚本会截当前页面交给本地 `scripts/ocr-register-captcha.py` 识别算式和答案，自动填写并点「提交」，最多 3 次；识别结果只在当步使用，不落盘、不打印
 
 - 注册、存取款：设置 `AI_TEST_ENV=<环境键>`。没设置时，团队账号目录（同目录有 `base.toml`）里的文件固定用 `uat`，其他情况取文件顶层 `default`。
 - 娱乐场馆、体育：命令后加 `--env <环境键>`，如 `npm run scenario:sports -- --review --env test`，不写为 `uat`。这两个场景不读取当前终端的 `AI_TEST_ENV`，避免误用环境。
@@ -203,6 +204,7 @@ python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即�
 - 单独识别一张图：`python scripts/ocr-captcha.py <图片文件>`，从标准输入读：`… | python scripts/ocr-captcha.py --stdin`
 - 换了环境或升级识别库后复核：`CAPTCHA_SELFTEST=1 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/captcha-selftest.spec.ts" --project=pc`（会真实登录一次）
 - 边界：只在测试环境、只用于登录；识别出的字符不写进执行记录、`fail.md` 或截图，见 [rules/security-boundary.md](../rules/security-boundary.md) §6
+- 注册环节的图形验证码（生产注册的「请输入图案的值」）由 `scripts/ocr-register-captcha.py` 本地识别：按笔画粗细和颜色分离符号、数字用 ddddocr、运算符按几何形状判断并安全求值；`_lib/register-form.ts` 的 `handleRegisterCaptcha()` 负责截图、填写和提交，最多 3 次，失败就报错。不联网、不调第三方打码平台
 
 ## 遮挡弹窗兜底（`_lib/popups.ts`）
 
