@@ -9,8 +9,8 @@ import { pythonExecutable } from './captcha';
 const SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'ocr-slider.py');
 const SEL = {
   bg: '.geetest_bg',
-  piece: '.geetest_slice_bg, .geetest_slice',
-  handle: '.geetest_btn, .geetest_slider_button',
+  piece: ['.geetest_slice_bg', '.geetest_slice'],
+  handle: ['.geetest_btn', '.geetest_slider_button'],
   start: '.geetest_btn_click',
   box: '.geetest_box, .geetest_panel',
 } as const;
@@ -45,7 +45,18 @@ interface SliderJson {
   confidence?: number;
 }
 
-const visible = (locator: Locator) => locator.filter({ visible: true }).first();
+/** 按优先级逐个找可见元素；避免并集选择器按 DOM 顺序命中外层空壳 */
+async function pick(page: Page, selectors: readonly string[]): Promise<Locator> {
+  for (const selector of selectors) {
+    const locator = page.locator(selector).filter({ visible: true }).first();
+    if (await locator.count().catch(() => 0) > 0) return locator;
+  }
+  return page.locator(selectors[0]).first();
+}
+
+const bgLocator = (page: Page) => pick(page, [SEL.bg]);
+const pieceLocator = (page: Page) => pick(page, SEL.piece);
+const handleLocator = (page: Page) => pick(page, SEL.handle);
 
 function startLocator(page: Page): Locator {
   return page.locator(SEL.start).or(page.getByText(START_TEXT, { exact: true })).filter({ visible: true }).first();
@@ -58,10 +69,10 @@ async function startPresent(page: Page): Promise<boolean> {
 
 async function sliderStillVisible(page: Page): Promise<boolean> {
   const bg = page.locator(SEL.bg).filter({ visible: true });
-  const handle = page.locator(SEL.handle).filter({ visible: true });
+  const handles = page.locator(SEL.handle.join(', ')).filter({ visible: true });
   const prompt = page.getByText(PROMPT, { exact: true }).filter({ visible: true });
   return (await bg.count().catch(() => 0)) > 0
-    || (await handle.count().catch(() => 0)) > 0
+    || (await handles.count().catch(() => 0)) > 0
     || (await prompt.count().catch(() => 0)) > 0;
 }
 
@@ -73,12 +84,24 @@ export async function sliderChallengePresent(page: Page): Promise<boolean> {
 
 async function readImageBytes(page: Page, locator: Locator, name: string): Promise<Buffer> {
   const src = await locator.evaluate((el) => {
-    const e = el as HTMLElement;
-    const bg = getComputedStyle(e).backgroundImage;
-    const m = bg.match(/url\(["']?(.*?)["']?\)/);
-    if (m?.[1]) return m[1];
-    if (e instanceof HTMLImageElement) return e.currentSrc || e.src;
-    if (e instanceof HTMLCanvasElement) return e.toDataURL('image/png');
+    const fromNode = (node: Element): string => {
+      for (const style of [
+        getComputedStyle(node).backgroundImage,
+        getComputedStyle(node, '::before').backgroundImage,
+        getComputedStyle(node, '::after').backgroundImage,
+      ]) {
+        const m = style && style !== 'none' ? style.match(/url\(["']?(.*?)["']?\)/) : null;
+        if (m?.[1]) return m[1];
+      }
+      if (node instanceof HTMLImageElement) return node.currentSrc || node.src || '';
+      if (node instanceof HTMLCanvasElement) return node.toDataURL('image/png');
+      return '';
+    };
+    const root = el as Element;
+    for (const node of [root, ...Array.from(root.querySelectorAll('*'))]) {
+      const found = fromNode(node);
+      if (found) return found;
+    }
     return '';
   });
   if (!src) throw new Error(`${name}图片地址为空`);
@@ -178,8 +201,8 @@ export async function solveSliderIfVisible(page: Page, opts: SliderOptions = {})
   // 先点「点击按钮开始验证」，等背景和滑块按钮出现
   const readyBy = Date.now() + 15_000;
   while (Date.now() < readyBy) {
-    const bg = page.locator(SEL.bg).filter({ visible: true });
-    const handle = page.locator(SEL.handle).filter({ visible: true });
+    const bg = await bgLocator(page);
+    const handle = await handleLocator(page);
     if ((await bg.count().catch(() => 0)) > 0 && (await handle.count().catch(() => 0)) > 0) break;
     if (await startPresent(page)) await startLocator(page).click({ timeout: 3_000 }).catch(() => {});
     await page.waitForTimeout(300);
@@ -189,9 +212,9 @@ export async function solveSliderIfVisible(page: Page, opts: SliderOptions = {})
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     opts.onProgress?.(`[登录滑块] 第 ${attempt}/${maxAttempts} 次识别并拖动`);
     try {
-      const bg = visible(page.locator(SEL.bg));
-      const piece = visible(page.locator(SEL.piece));
-      const handle = visible(page.locator(SEL.handle));
+      const bg = await bgLocator(page);
+      const piece = await pieceLocator(page);
+      const handle = await handleLocator(page);
       await bg.waitFor({ state: 'visible', timeout: 10_000 });
       await handle.waitFor({ state: 'visible', timeout: 10_000 });
       const bgBox = await bg.boundingBox();
