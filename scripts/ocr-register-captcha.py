@@ -34,6 +34,11 @@ OCR_DIGIT_CONFUSION = {
     "B": "8",
     "g": "9", "q": "9",
 }
+OCR_OPERATOR_HINT = {
+    "x": "*", "X": "*", "×": "*", "*": "*",
+    "+": "+", "＋": "+",
+    "-": "-", "－": "-", "—": "-", "─": "-",
+}
 
 
 class CaptchaError(Exception):
@@ -58,8 +63,11 @@ def load_engine():
             "（需要 ddddocr、opencv-python、numpy）",
             EXIT_NO_ENGINE,
         ) from e
-    engine = ddddocr.DdddOcr(show_ad=False, beta=True)
-    return engine
+    # beta 模型对轮廓字体更稳；默认模型作补充，两个都认不出数字时才按运算符处理
+    return [
+        ddddocr.DdddOcr(show_ad=False, beta=True),
+        ddddocr.DdddOcr(show_ad=False),
+    ]
 
 
 def read_image_bytes(args: argparse.Namespace) -> bytes:
@@ -161,7 +169,7 @@ def classify_operator(np, mask, canvas_h: int) -> str:
     raise CaptchaError("无法识别运算符")
 
 
-def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
+def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
     img = decode_image(cv2, np, data)
     canvas = find_canvas(cv2, np, img)
     h, w = canvas.shape[:2]
@@ -201,7 +209,11 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
     padded = max(8, int(h * 0.06))
     symbols = []
     for x, y, cw, ch, _area, label in comps:
-        hue = int(np.median(hsv[labels == label][:, 0]))
+        core_hsv = hsv[labels == label]
+        hue = int(np.median(core_hsv[:, 0]))
+        hue_delta = np.minimum(np.abs(core_hsv[:, 0].astype(int) - hue), 180 - np.abs(core_hsv[:, 0].astype(int) - hue))
+        if float((hue_delta <= 20).mean()) < 0.7:
+            continue  # 多色噪声线交叉形成的伪符号
         x0, y0 = max(0, x - padded), max(0, y - padded)
         x1, y1 = min(w, x + cw + padded), min(h, y + ch + padded)
         crop_hsv = hsv[y0:y1, x0:x1]
@@ -221,17 +233,29 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
         ok, enc = cv2.imencode(".png", up)
         if not ok:
             raise CaptchaError("验证码符号编码失败")
-        result = ocr.classification(enc.tobytes(), probability=True)
-        if isinstance(result, dict):
-            text = str(result.get("text", "")).strip()
-            ocr_conf = float(result.get("confidence", 0.0))
-        else:
-            text = str(result).strip() if result is not None else ""
-            ocr_conf = 1.0
-        digit = text if re.fullmatch(r"\d+", text) else OCR_DIGIT_CONFUSION.get(text)
+        png_bytes = enc.tobytes()
+        text = ""
+        ocr_conf = 0.0
+        digit = None
+        hint_text = ""
+        for engine in engines:
+            result = engine.classification(png_bytes, probability=True)
+            if isinstance(result, dict):
+                t = str(result.get("text", "")).strip()
+                c = float(result.get("confidence", 0.0))
+            else:
+                t = str(result).strip() if result is not None else ""
+                c = 1.0
+            d = t if re.fullmatch(r"\d+", t) else OCR_DIGIT_CONFUSION.get(t)
+            if not hint_text and t:
+                hint_text, text, ocr_conf = t, t, c
+            if d:
+                text, ocr_conf, digit = t, c, d
+                break
         symbols.append(
             {
                 "text": text,
+                "hint": hint_text or text,
                 "digit": digit,
                 "conf": ocr_conf,
                 "bbox": (x, y, cw, ch),
@@ -244,21 +268,42 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
         raise CaptchaError("符号提取失败")
 
     # 最后一个符号通常是问号，倒数第二个是等号；保留前面的算式部分
-    expr_tokens: list[str] = []
+    tokens: list[tuple[str, str | None, int]] = []
     digit_conf = []
     for idx, sym in enumerate(symbols[:-2], 1):
         if sym["digit"]:
-            expr_tokens.append(sym["digit"])
+            tokens.append(("digit", sym["digit"], idx))
             digit_conf.append(float(sym.get("conf", 0.8)))
+            continue
+        hint = OCR_OPERATOR_HINT.get(sym["hint"].strip())
+        if hint:
+            tokens.append(("op", hint, idx))
             continue
         try:
             op = classify_operator(np, sym["core"], h)
         except CaptchaError as e:
-            raise CaptchaError(f"{e}（算式第 {idx} 个符号）") from e
-        expr_tokens.append("×" if op == "*" else "÷" if op == "/" else op)
+            tokens.append(("unknown", None, idx))
+            continue
+        tokens.append(("op", op, idx))
+
+    # 两侧的未知符号多为噪声；去掉后仍须是「数字 运算符 数字…」的合法结构
+    while tokens and tokens[0][0] == "unknown":
+        tokens.pop(0)
+    while tokens and tokens[-1][0] == "unknown":
+        tokens.pop()
+    unknown = next((t for t in tokens if t[0] == "unknown"), None)
+    if unknown:
+        raise CaptchaError(f"无法识别运算符（算式第 {unknown[2]} 个符号，共检出 {len(symbols)} 个符号）")
+    if not tokens or tokens[0][0] != "digit" or tokens[-1][0] != "digit":
+        raise CaptchaError("算式结构不是「数字 运算符 数字」")
+    if any(tokens[i][0] == "op" and tokens[i + 1][0] == "op" for i in range(len(tokens) - 1)):
+        raise CaptchaError("算式里有连续两个运算符")
+    if len(tokens) < 3 or not any(t[0] == "op" for t in tokens) or sum(t[0] == "digit" for t in tokens) < 2:
+        raise CaptchaError("算式不完整，至少需要两个数字和一个运算符")
+    expr_tokens = [str(t[1]) for t in tokens]
     if not expr_tokens or not any(t.isdigit() for t in expr_tokens):
         raise CaptchaError("算式里没有识别出数字")
-    expr = "".join(expr_tokens)
+    expr = "".join("×" if t == "*" else "÷" if t == "/" else t for t in expr_tokens)
     eval_expr = expr.replace("×", "*").replace("÷", "/")
     value = safe_eval(eval_expr)
     if isinstance(value, float) and abs(value - round(value)) < 1e-9:
