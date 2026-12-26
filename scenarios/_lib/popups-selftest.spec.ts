@@ -54,6 +54,12 @@ test.describe('生产入口自动跳转', () => {
     expect(process.env.TESTENV_H5_URL).toBe('https://real.invalid');
   });
 
+  test('首页带着登录过期提示时，先关闭再点入口', async ({ page }) => {
+    await mockHome(page, '过期');
+    await openHomeAuth(page, HOME, '注册', 5_000);
+    expect(await clicks(page)).toEqual(['关闭过期提示', '我知道了', '注册']);
+  });
+
   test('一直没有登录、注册按钮时说明停在哪个域名，不改地址', async ({ page }) => {
     await expect(openHomeAuth(page, 'https://stuck.invalid/zh/', '注册', 500)).rejects.toThrow(/停在 stuck\.invalid/);
     expect(process.env.TESTENV_H5_URL).toBe('https://entry.invalid');

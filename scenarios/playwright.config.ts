@@ -1,6 +1,7 @@
 // 场景回归脚本配置。运行：python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts [scenarios/<场景名>]
 // test-env.py run 会把 test-env.toml 当前环境注入为 TESTENV_* 环境变量，脚本里只读 process.env，不写明文。
 import { defineConfig, devices } from '@playwright/test';
+import { production } from './_lib/testenv';
 
 export default defineConfig({
   testDir: '.',
@@ -20,6 +21,8 @@ export default defineConfig({
   ],
   use: {
     channel: 'chrome',
+    // Playwright 默认 en-US，生产首页按浏览器语言显示 Login / Register，脚本认的是中文
+    ...(production() ? { locale: 'zh-CN' } : {}),
     screenshot: 'only-on-failure',
     // trace 会记录输入框的明文（含密码），默认关闭；需要时设 SCENARIO_TRACE=1，trace 只留本机、不发给 AI
     trace: process.env.SCENARIO_TRACE === '1' ? 'retain-on-failure' : 'off',

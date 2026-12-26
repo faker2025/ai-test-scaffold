@@ -9,6 +9,7 @@
 
 ### Added
 
+- 2026-12-26 场景脚本在生产改用中文浏览器（`zh-CN`），避免首页按钮显示成 Login / Register；SIT、UAT 不变
 - 2026-12-26 生产的 `h5_url` 可以填会自动跳转的入口：脚本等它跳到真正的首页后，用实际域名继续；SIT、UAT 不变
 - 2026-12-26 四个场景都可以在生产用测试会员和测试资金运行（[AGENTS.md](AGENTS.md) §7、[安全边界](rules/security-boundary.md)、[/qa](skills/qa/SKILL.md)），须写明「生产」，只走前台、不登录后台，SIT、UAT 不变。注册跳过邮箱，存取款按前台「交易记录」核对，体育加 `--production` 并按平台「注单」页核对。`save-account` 可存生产的收款、备用和新注册会员，后台账号仍拒绝；`check-accounts` 支持生产。见[在生产运行](scenarios/README.md#在生产运行)
 - 2026-12-26 [/qa](skills/qa/SKILL.md) 和[安全边界](rules/security-boundary.md)：允许本人在私聊里用 `/qa 存账号 生产 会员 …` 保存生产测试会员。只收默认会员，须写明「生产」并先配好地址；生产后台账号仍拒绝，SIT、UAT 不变

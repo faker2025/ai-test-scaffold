@@ -80,7 +80,9 @@ async function followEntry(page: Page, home: string, timeout: number): Promise<v
   await page.goto(from.origin).catch((e) => {
     if (!/interrupted by another navigation|ERR_ABORTED/.test(String(e))) throw e; // 跳得快时会打断本次打开
   });
-  await page.getByRole('button', { name: /^(登录|注册)$/ }).filter({ visible: true }).first().waitFor({ timeout }).catch(() => {
+  // 用 DOM 轮询：locator.waitFor 会触发过期提示的处理器，并一直等弹窗自己消失
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('button, [role="button"]')]
+    .some((b) => /^(登录|注册)$/.test(b.innerText.trim()) && b.getClientRects().length > 0), undefined, { timeout }).catch(() => {
     throw new Error(`生产入口停在 ${new URL(page.url()).host}，${timeout / 1000} 秒内没看到「登录」「注册」按钮，请核对 h5_url`);
   });
   const to = new URL(page.url());
