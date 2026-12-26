@@ -34,11 +34,13 @@ OCR_DIGIT_CONFUSION = {
     "B": "8",
     "g": "9", "q": "9",
 }
-OCR_OPERATOR_HINT = {
-    "x": "*", "X": "*", "×": "*", "*": "*",
+OCR_OPERATOR_EXACT = {
+    "×": "*", "*": "*",
     "+": "+", "＋": "+",
     "-": "-", "－": "-", "—": "-", "─": "-",
+    "÷": "/", "/": "/",
 }
+OCR_OPERATOR_LETTER = {"x": "*", "X": "*"}
 
 
 class CaptchaError(Exception):
@@ -63,11 +65,19 @@ def load_engine():
             "（需要 ddddocr、opencv-python、numpy）",
             EXIT_NO_ENGINE,
         ) from e
-    # beta 模型对轮廓字体更稳；默认模型作补充，两个都认不出数字时才按运算符处理
-    return [
-        ddddocr.DdddOcr(show_ad=False, beta=True),
-        ddddocr.DdddOcr(show_ad=False),
-    ]
+    # beta 模型对轮廓字体更稳；默认模型只在 beta 认不出数字时按需加载
+    return [ddddocr.DdddOcr(show_ad=False, beta=True)]
+
+
+_FALLBACK_ENGINE = None
+
+
+def fallback_engine():
+    global _FALLBACK_ENGINE
+    if _FALLBACK_ENGINE is None:
+        import ddddocr  # noqa: PLC0415
+        _FALLBACK_ENGINE = ddddocr.DdddOcr(show_ad=False)
+    return _FALLBACK_ENGINE
 
 
 def read_image_bytes(args: argparse.Namespace) -> bytes:
@@ -233,12 +243,27 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
 
     primary = max(comps, key=lambda c: c["a"])
     center_y = primary["y"] + primary["h"] / 2
-    comps = [c for c in comps if abs((c["y"] + c["h"] / 2) - center_y) <= h * 0.035]
+    comps = [c for c in comps if abs((c["y"] + c["h"] / 2) - center_y) <= h * 0.065]
     comps.sort(key=lambda c: c["x"])
     if len(comps) < 3:
         raise CaptchaError("没有检出同一行的算式符号")
+    # 同一个 x 位置只保留一个符号：和更大符号贴在一起的小块通常是同色/异色噪声交叉
+    filtered = []
+    for comp in comps:
+        if filtered and comp["x"] - (filtered[-1]["x"] + filtered[-1]["w"]) <= w * 0.02:
+            if comp["a"] > filtered[-1]["a"]:
+                filtered[-1] = comp
+            continue
+        filtered.append(comp)
+    comps = filtered
+    if len(comps) < 3:
+        raise CaptchaError("没有检出足够的算式符号")
     max_area = max(c["a"] for c in comps)
-    comps = [c for c in comps if c["a"] >= max_area * 0.12]
+    comps = [
+        c for c in comps
+        if c["a"] >= max_area * 0.08
+        and (c["h"] >= h * 0.045 or (c["w"] / max(1, c["h"]) >= 1.8 and c["h"] >= h * 0.012))
+    ]
     if len(comps) < 3:
         raise CaptchaError("没有检出足够的算式符号")
 
@@ -270,6 +295,8 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
         ocr_conf = 0.0
         digit = None
         hint_text = ""
+        exact_hint = ""
+        letter_hint = ""
         for engine in engines:
             result = engine.classification(png_bytes, probability=True)
             if isinstance(result, dict):
@@ -281,9 +308,32 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
             d = t if re.fullmatch(r"\d+", t) else OCR_DIGIT_CONFUSION.get(t)
             if not hint_text and t:
                 hint_text, text, ocr_conf = t, t, c
+            if t in OCR_OPERATOR_EXACT:
+                exact_hint = OCR_OPERATOR_EXACT[t]
+            if t in OCR_OPERATOR_LETTER:
+                letter_hint = OCR_OPERATOR_LETTER[t]
             if d:
                 text, ocr_conf, digit = t, c, d
                 break
+        if digit is None and len(engines) == 1:
+            fallback = fallback_engine()
+            engines.append(fallback)
+            result = fallback.classification(png_bytes, probability=True)
+            if isinstance(result, dict):
+                t = str(result.get("text", "")).strip()
+                c = float(result.get("confidence", 0.0))
+            else:
+                t = str(result).strip() if result is not None else ""
+                c = 1.0
+            d = t if re.fullmatch(r"\d+", t) else OCR_DIGIT_CONFUSION.get(t)
+            if not hint_text and t:
+                hint_text, text, ocr_conf = t, t, c
+            if t in OCR_OPERATOR_EXACT:
+                exact_hint = OCR_OPERATOR_EXACT[t]
+            if t in OCR_OPERATOR_LETTER:
+                letter_hint = OCR_OPERATOR_LETTER[t]
+            if d:
+                text, ocr_conf, digit = t, c, d
         # 运算符只取符号自身最粗的笔画：同色噪声线更细，会在距离变换阈值处消失
         d_glyph = cv2.distanceTransform(glyph, cv2.DIST_L2, 5)
         shape = (d_glyph >= max(2.0, 0.6 * float(d_glyph.max()))).astype(np.uint8)
@@ -291,6 +341,8 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
             {
                 "text": text,
                 "hint": hint_text or text,
+                "exact_hint": exact_hint,
+                "letter_hint": letter_hint,
                 "digit": digit,
                 "conf": ocr_conf,
                 "bbox": (x, y, cw, ch),
@@ -309,13 +361,15 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
             tokens.append(("digit", sym["digit"], idx))
             digit_conf.append(float(sym.get("conf", 0.8)))
             continue
-        op = None
+        op = sym["exact_hint"] or None
         try:
-            op = classify_operator(np, sym["shape"], h)
+            geo = classify_operator(np, sym["shape"], h)
+            if not op:
+                op = geo
         except CaptchaError as e:
-            hint = OCR_OPERATOR_HINT.get(sym["hint"].strip())
-            if hint:
-                op = hint
+            pass
+        if not op:
+            op = sym["letter_hint"] or None
         tokens.append(("op", op, idx) if op else ("unknown", None, idx))
 
     # 两侧的未知符号多为噪声；去掉后仍须是「数字 运算符 数字…」的合法结构
@@ -362,13 +416,16 @@ def main(argv: list[str]) -> int:
 
     started = time.time()
     try:
-        ocr = load_engine()
         if args.check:
+            load_engine()
             print("[OK] 注册图形验证码识别依赖就绪")
             return EXIT_OK
+        # 先读完截图再加载模型：父进程写管道时不会因模型初始化慢而阻塞或 EPIPE
+        data = read_image_bytes(args)
+        ocr = load_engine()
         import cv2  # noqa: PLC0415
         import numpy as np  # noqa: PLC0415
-        result = recognize(cv2, np, ocr, read_image_bytes(args), args.min_conf)
+        result = recognize(cv2, np, ocr, data, args.min_conf)
     except CaptchaError as e:
         return fail(str(e), e.code)
     except Exception as e:  # ddddocr / OpenCV 对坏图抛的异常类型不固定

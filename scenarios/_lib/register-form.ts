@@ -110,7 +110,11 @@ export function recognizeRegisterCaptchaPng(
     if (err.code === 'ENOENT') {
       throw new Error(`找不到 Python（${pythonExecutable(opts.python)}）：安装 Python 3.9+，或设置 PYTHON 环境变量`);
     }
-    throw new Error(`调用注册验证码识别脚本失败：${err.message}`);
+    const detail = res.stderr?.toString('utf8').split('\n').find((l) => l.startsWith('[FAIL]'))?.replace('[FAIL]', '').trim();
+    throw new Error(`调用注册验证码识别脚本失败：${err.code ?? err.message}${detail ? `（${detail}）` : ''}`);
+  }
+  if (res.status === null) {
+    throw new Error(`注册验证码识别脚本异常退出${res.signal ? `（${res.signal}）` : ''}`);
   }
   if (res.status === 3) throw new Error('注册图形验证码识别缺少依赖，请检查 scripts/requirements-ocr.txt');
   if (res.status === 4) {
