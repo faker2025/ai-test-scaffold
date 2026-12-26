@@ -56,3 +56,8 @@ test('拖动位置不对时重试到上限后报错', async ({ page }) => {
     isDone: async () => page.evaluate(() => (window as unknown as { success?: boolean }).success === true),
   })).rejects.toThrow(/登录滑块验证未通过/);
 });
+
+test('极验封禁时立即报错，不再重试', async ({ page }) => {
+  await page.setContent('<body><div>极验封禁</div><button>请点击重试</button><div>Error code: 60500</div></body>');
+  await expect(solveSliderIfVisible(page)).rejects.toThrow(/极验封禁.*60500/);
+});

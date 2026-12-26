@@ -193,6 +193,11 @@ async function waitSliderResult(page: Page, opts: SliderOptions, settleMs: numbe
  * 通过或滑块消失返回 true；重试用尽抛错，由调用方写入登录失败原因。
  */
 export async function solveSliderIfVisible(page: Page, opts: SliderOptions = {}): Promise<boolean> {
+  // 极验侧封禁（Error code: 60500）时立即停止，继续点击重试只会加重风控
+  const blocked = page.getByText(/极验封禁|Error code:\s*60500/).filter({ visible: true });
+  if ((await blocked.count().catch(() => 0)) > 0) {
+    throw new Error('极验封禁（Error code: 60500），已停止重试');
+  }
   if (!(await sliderChallengePresent(page))) return false;
   const maxAttempts = opts.maxAttempts ?? 3;
   const settleMs = opts.settleMs ?? 10_000;
