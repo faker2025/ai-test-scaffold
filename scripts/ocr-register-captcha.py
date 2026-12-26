@@ -93,9 +93,6 @@ def find_canvas(cv2, np, img):
     """从整页截图里找到验证码白色画布；已经是画布时直接返回原图。"""
     h, w = img.shape[:2]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    white_ratio = float((gray > 235).mean())
-    if white_ratio > 0.55 and h >= 80 and w >= 120:
-        return img
     white = (gray > 200).astype(np.uint8)
     kx = max(3, int(w * 0.015)) | 1
     ky = max(3, int(h * 0.015)) | 1
@@ -114,6 +111,8 @@ def find_canvas(cv2, np, img):
     if best is None:
         return img
     _, x, y, cw, ch = best
+    if cw >= w * 0.98 and ch >= h * 0.98:
+        return img
     return img[y : y + ch, x : x + cw]
 
 
@@ -181,39 +180,72 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
         canvas = cv2.resize(canvas, (1086, int(round(h * scale))), interpolation=cv2.INTER_CUBIC)
         h, w = canvas.shape[:2]
 
+    hsv = cv2.cvtColor(canvas, cv2.COLOR_BGR2HSV)
     fg = (np.min(canvas, axis=2) < 235).astype(np.uint8)
     dist = cv2.distanceTransform(fg, cv2.DIST_L2, 5)
-    core = (dist >= h * 0.0175).astype(np.uint8)
+    core = (dist >= h * 0.014).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(core, 8)
 
     comps = []
-    min_area = max(6, w * h * 0.0003)
+    min_area = max(6, w * h * 0.00012)
     for i in range(1, n):
         x, y, cw, ch, area = stats[i]
-        if area >= min_area:
-            comps.append([int(x), int(y), int(cw), int(ch), int(area), int(i)])
+        if area < min_area:
+            continue
+        hs = hsv[labels == i]
+        hue = int(np.median(hs[:, 0]))
+        hd = np.minimum(np.abs(hs[:, 0].astype(int) - hue), 180 - np.abs(hs[:, 0].astype(int) - hue))
+        if float((hd <= 20).mean()) < 0.65:
+            continue  # 多色噪声线交叉形成的伪符号
+        comps.append({"x": int(x), "y": int(y), "w": int(cw), "h": int(ch), "a": int(area), "hue": hue, "ids": [int(i)]})
     if len(comps) < 3:
         raise CaptchaError("没有检出足够的符号")
-    primary = max(comps, key=lambda c: c[4])
-    center_y = primary[1] + primary[3] / 2
-    comps = [c for c in comps if abs((c[1] + c[3] / 2) - center_y) <= h * 0.035]
-    comps.sort(key=lambda c: c[0])
+
+    # 同一个字形可能被拆成几段粗笔画（如 9 的上下圈、5 的横竖）；同色且相邻就合并成一个符号
+    changed = True
+    while changed:
+        changed = False
+        for a in range(len(comps)):
+            A = comps[a]
+            if A is None:
+                continue
+            for b in range(a + 1, len(comps)):
+                B = comps[b]
+                if B is None:
+                    continue
+                hd = abs(A["hue"] - B["hue"])
+                if min(hd, 180 - hd) > 20:
+                    continue
+                xgap = max(A["x"], B["x"]) - min(A["x"] + A["w"], B["x"] + B["w"])
+                ygap = max(A["y"], B["y"]) - min(A["y"] + A["h"], B["y"] + B["h"])
+                if xgap <= w * 0.015 and ygap <= h * 0.015:
+                    x0, y0 = min(A["x"], B["x"]), min(A["y"], B["y"])
+                    x1, y1 = max(A["x"] + A["w"], B["x"] + B["w"]), max(A["y"] + A["h"], B["y"] + B["h"])
+                    comps[a] = {
+                        "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "a": A["a"] + B["a"],
+                        "hue": A["hue"], "ids": A["ids"] + B["ids"],
+                    }
+                    comps[b] = None
+                    changed = True
+    comps = [c for c in comps if c is not None]
+    if len(comps) < 3:
+        raise CaptchaError("没有检出足够的符号")
+
+    primary = max(comps, key=lambda c: c["a"])
+    center_y = primary["y"] + primary["h"] / 2
+    comps = [c for c in comps if abs((c["y"] + c["h"] / 2) - center_y) <= h * 0.035]
+    comps.sort(key=lambda c: c["x"])
     if len(comps) < 3:
         raise CaptchaError("没有检出同一行的算式符号")
-    max_area = max(c[4] for c in comps)
-    comps = [c for c in comps if c[4] >= max_area * 0.12]
+    max_area = max(c["a"] for c in comps)
+    comps = [c for c in comps if c["a"] >= max_area * 0.12]
     if len(comps) < 3:
         raise CaptchaError("没有检出足够的算式符号")
 
-    hsv = cv2.cvtColor(canvas, cv2.COLOR_BGR2HSV)
     padded = max(8, int(h * 0.06))
     symbols = []
-    for x, y, cw, ch, _area, label in comps:
-        core_hsv = hsv[labels == label]
-        hue = int(np.median(core_hsv[:, 0]))
-        hue_delta = np.minimum(np.abs(core_hsv[:, 0].astype(int) - hue), 180 - np.abs(core_hsv[:, 0].astype(int) - hue))
-        if float((hue_delta <= 20).mean()) < 0.7:
-            continue  # 多色噪声线交叉形成的伪符号
+    for comp in comps:
+        x, y, cw, ch, hue, ids = comp["x"], comp["y"], comp["w"], comp["h"], comp["hue"], comp["ids"]
         x0, y0 = max(0, x - padded), max(0, y - padded)
         x1, y1 = min(w, x + cw + padded), min(h, y + ch + padded)
         crop_hsv = hsv[y0:y1, x0:x1]
@@ -222,7 +254,7 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
         color = ((dh < 20) & (crop_hsv[:, :, 1] > 45) & (crop_hsv[:, :, 2] < 250)).astype(np.uint8)
         # 只保留与当前粗笔画连通的颜色区域，去掉同色但不相连的噪声
         nn, ll, _ss, _ = cv2.connectedComponentsWithStats(color, 8)
-        core_crop = labels[y0:y1, x0:x1] == label
+        core_crop = np.isin(labels[y0:y1, x0:x1], ids)
         keep = set(np.unique(ll[core_crop])) - {0}
         if not keep:
             continue
@@ -252,6 +284,9 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
             if d:
                 text, ocr_conf, digit = t, c, d
                 break
+        # 运算符只取符号自身最粗的笔画：同色噪声线更细，会在距离变换阈值处消失
+        d_glyph = cv2.distanceTransform(glyph, cv2.DIST_L2, 5)
+        shape = (d_glyph >= max(2.0, 0.6 * float(d_glyph.max()))).astype(np.uint8)
         symbols.append(
             {
                 "text": text,
@@ -259,8 +294,7 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
                 "digit": digit,
                 "conf": ocr_conf,
                 "bbox": (x, y, cw, ch),
-                # 运算符按粗笔画核心形状判断；颜色掩码会沿着同色噪声线延伸，不能用来判断形状
-                "core": (labels[y0:y1, x0:x1] == label).astype(np.uint8),
+                "shape": shape,
                 "hue": hue,
             }
         )
@@ -275,16 +309,14 @@ def recognize(cv2, np, engines, data: bytes, min_conf: float) -> dict:
             tokens.append(("digit", sym["digit"], idx))
             digit_conf.append(float(sym.get("conf", 0.8)))
             continue
-        hint = OCR_OPERATOR_HINT.get(sym["hint"].strip())
-        if hint:
-            tokens.append(("op", hint, idx))
-            continue
+        op = None
         try:
-            op = classify_operator(np, sym["core"], h)
+            op = classify_operator(np, sym["shape"], h)
         except CaptchaError as e:
-            tokens.append(("unknown", None, idx))
-            continue
-        tokens.append(("op", op, idx))
+            hint = OCR_OPERATOR_HINT.get(sym["hint"].strip())
+            if hint:
+                op = hint
+        tokens.append(("op", op, idx) if op else ("unknown", None, idx))
 
     # 两侧的未知符号多为噪声；去掉后仍须是「数字 运算符 数字…」的合法结构
     while tokens and tokens[0][0] == "unknown":
