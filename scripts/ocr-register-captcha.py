@@ -139,13 +139,14 @@ def safe_eval(expr: str) -> float:
 
 def classify_operator(np, mask, canvas_h: int) -> str:
     """按符号形状判断运算符（数字交给 OCR，不进这里）。"""
+    mask = (mask > 0).astype(np.uint8) * 255
     ys, xs = np.where(mask > 0)
     if len(xs) == 0:
         raise CaptchaError("运算符区域为空")
     crop = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
     h, w = crop.shape
     aspect = w / h
-    if aspect >= 1.8 and h <= max(8, canvas_h * 0.05):
+    if aspect >= 1.8 and h <= max(8, canvas_h * 0.08):
         return "-"
     rows = crop.sum(axis=1) / 255
     cols = crop.sum(axis=0) / 255
@@ -191,6 +192,10 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
     comps.sort(key=lambda c: c[0])
     if len(comps) < 3:
         raise CaptchaError("没有检出同一行的算式符号")
+    max_area = max(c[4] for c in comps)
+    comps = [c for c in comps if c[4] >= max_area * 0.12]
+    if len(comps) < 3:
+        raise CaptchaError("没有检出足够的算式符号")
 
     hsv = cv2.cvtColor(canvas, cv2.COLOR_BGR2HSV)
     padded = max(8, int(h * 0.06))
@@ -230,7 +235,8 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
                 "digit": digit,
                 "conf": ocr_conf,
                 "bbox": (x, y, cw, ch),
-                "mask": glyph,
+                # 运算符按粗笔画核心形状判断；颜色掩码会沿着同色噪声线延伸，不能用来判断形状
+                "core": (labels[y0:y1, x0:x1] == label).astype(np.uint8),
                 "hue": hue,
             }
         )
@@ -240,12 +246,15 @@ def recognize(cv2, np, ocr, data: bytes, min_conf: float) -> dict:
     # 最后一个符号通常是问号，倒数第二个是等号；保留前面的算式部分
     expr_tokens: list[str] = []
     digit_conf = []
-    for sym in symbols[:-2]:
+    for idx, sym in enumerate(symbols[:-2], 1):
         if sym["digit"]:
             expr_tokens.append(sym["digit"])
             digit_conf.append(float(sym.get("conf", 0.8)))
             continue
-        op = classify_operator(np, sym["mask"], h)
+        try:
+            op = classify_operator(np, sym["core"], h)
+        except CaptchaError as e:
+            raise CaptchaError(f"{e}（算式第 {idx} 个符号）") from e
         expr_tokens.append("×" if op == "*" else "÷" if op == "/" else op)
     if not expr_tokens or not any(t.isdigit() for t in expr_tokens):
         raise CaptchaError("算式里没有识别出数字")
