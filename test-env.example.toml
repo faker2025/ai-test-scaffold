@@ -80,7 +80,7 @@ production = true
 pc_url = "https://www.example.com"
 # 要在生产跑场景时再填下面几项，会员直接写在执行机器上，或私聊 /qa 存账号 生产 会员 …；不需要后台账号
 # admin_url 只用于投注场景核对配置，不会登录
-# h5_url = "https://m.example.com"
+# h5_url = "https://m.example.com"   # 可以填会自动跳转到首页的入口，要带 https://
 # admin_url = "https://admin.example.com"
 # venues = ["OP体育", "EB体育", "PP电子"]   # 体育单关串关要同时有 OP体育、EB体育
 # ledger_dir = "/绝对路径"

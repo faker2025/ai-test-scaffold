@@ -83,6 +83,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 | 体育单关串关 | `python scripts/sports-replay.py --env prod --production --new <轮次>` | 按平台「注单」页核对单号、本金和时间，不核对对阵。复核把 `--new <轮次>` 换成 `--review`，不支持查单和续跑 |
 
 - 命令里的 `prod` 换成账号文件中标了 `production = true` 的环境键，配置见 [test-env.example.toml](../test-env.example.toml)
+- 生产的 `h5_url` 可以填会自动跳转的入口（如 `https://www.…`）。脚本先等它跳到有「登录」「注册」按钮的首页，之后都用实际域名，日志里会写 `[入口] … 跳转到 …`
 - 注册绑定的银行卡、虚拟币地址是编造的。**生产提现单不要审核通过**，否则可能真的出款，且追不回来
 - 存款只生成订单，不付款。真实姓名提交后不能改
 

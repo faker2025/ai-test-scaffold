@@ -36,6 +36,37 @@ async function mockHome(page: Page, layer: '过期' | '公告' | '仅过期', ex
   await installPopupGuard(page);
 }
 
+test.describe('生产入口自动跳转', () => {
+  const old = { TESTENV_PRODUCTION: process.env.TESTENV_PRODUCTION, TESTENV_H5_URL: process.env.TESTENV_H5_URL };
+  test.beforeEach(async ({ page }) => {
+    Object.assign(process.env, { TESTENV_PRODUCTION: 'true', TESTENV_H5_URL: 'https://entry.invalid' });
+    await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8',
+      body: new URL(route.request().url()).host === 'entry.invalid' ? '100% <button>点击跳转</button><script>setTimeout(()=>location.href="https://real.invalid/",500)</script>'
+        : new URL(route.request().url()).host === 'stuck.invalid' ? '<button>Login</button><button>Register</button>'
+          : new URL(route.request().url()).host === 'real.invalid' && new URL(route.request().url()).pathname !== '/' ? '<button>Login</button><button>Register</button>'
+            : '重要提醒 <button onclick="window.clicked=location.href">注册</button>' }));
+  });
+  test.afterEach(() => { for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+
+  test('跟到真正的首页，之后都用实际域名', async ({ page }) => {
+    await openHomeAuth(page, 'https://entry.invalid/zh/', '注册');
+    expect(await page.evaluate('window.clicked')).toBe('https://real.invalid/');
+    expect(process.env.TESTENV_H5_URL).toBe('https://real.invalid');
+  });
+
+  test('一直没有登录、注册按钮时说明停在哪个域名，不改地址', async ({ page }) => {
+    await expect(openHomeAuth(page, 'https://stuck.invalid/zh/', '注册', 500)).rejects.toThrow(/停在 stuck\.invalid/);
+    expect(process.env.TESTENV_H5_URL).toBe('https://entry.invalid');
+  });
+
+  test('SIT、UAT 不跟跳转', async ({ page }) => {
+    delete process.env.TESTENV_PRODUCTION;
+    await openHomeAuth(page, 'https://uat.invalid/zh/', '注册');
+    expect(await page.evaluate('window.clicked')).toBe('https://uat.invalid/zh/');
+    expect(process.env.TESTENV_H5_URL).toBe('https://entry.invalid');
+  });
+});
+
 test.describe('首页登录过期提示', () => {
   for (const entry of ['登录', '注册'] as const) {
     test(`${entry}入口只关闭各自弹窗内的按钮`, async ({ page }) => {

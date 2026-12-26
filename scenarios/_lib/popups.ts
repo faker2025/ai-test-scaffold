@@ -12,6 +12,7 @@
 // 第 2 层不在每步操作前自动运行：脚本自己打开的弹层（注意事项、选择器、绑定弹层）会被误关。
 
 import { test, type Locator, type Page } from '@playwright/test';
+import { production } from './testenv';
 
 export interface KnownPopup {
   /** 日志里的名字 */
@@ -72,9 +73,29 @@ interface HomeEntry {
 const homeEntries = new WeakMap<Page, HomeEntry>();
 const expiredTitle = (page: Page) => page.getByText('登录已过期', { exact: true }).filter({ visible: true }).first();
 
-export async function openHomeAuth(page: Page, home: string, entry: '登录' | '注册'): Promise<void> {
-  await page.goto(home);
-  const state: HomeEntry = { origin: new URL(home).origin, handled: false };
+/** 生产的 h5_url 可以填会自动跳转的入口。等跳到有登录、注册按钮的首页就停在那里，本进程后面都用实际域名。
+ *  不再打开 /zh/：2026-12-26 生产实测直接打开入口的 /zh/ 不跳转，按钮是英文 Login / Register */
+async function followEntry(page: Page, home: string, timeout: number): Promise<void> {
+  const from = new URL(home);
+  await page.goto(from.origin).catch((e) => {
+    if (!/interrupted by another navigation|ERR_ABORTED/.test(String(e))) throw e; // 跳得快时会打断本次打开
+  });
+  await page.getByRole('button', { name: /^(登录|注册)$/ }).filter({ visible: true }).first().waitFor({ timeout }).catch(() => {
+    throw new Error(`生产入口停在 ${new URL(page.url()).host}，${timeout / 1000} 秒内没看到「登录」「注册」按钮，请核对 h5_url`);
+  });
+  const to = new URL(page.url());
+  if (to.protocol !== 'https:') throw new Error(`生产入口跳到了不是 https 的地址 ${to.host}，已停止`);
+  if (to.origin !== from.origin) {
+    process.env.TESTENV_H5_URL = to.origin;
+    console.log(`[入口] ${from.host} 跳转到 ${to.host}`);
+    test.info().annotations.push({ type: '生产实际域名', description: to.host });
+  }
+}
+
+export async function openHomeAuth(page: Page, home: string, entry: '登录' | '注册', entryTimeout = 60_000): Promise<void> {
+  if (production()) await followEntry(page, home, entryTimeout);
+  else await page.goto(home);
+  const state: HomeEntry = { origin: new URL(production() ? page.url() : home).origin, handled: false };
   homeEntries.set(page, state);
   try {
     // UAT 先渲染入口，过期提示与公告可能在填写密码时才到。先等首页提示加载；
