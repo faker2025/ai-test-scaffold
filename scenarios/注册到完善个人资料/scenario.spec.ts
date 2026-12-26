@@ -12,6 +12,7 @@
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { test } from '../_lib/browser';
 import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
+import { fillAccountPage, fillIdentityPage, IDENTITY } from '../_lib/register-form';
 import { envLabel, failLevel, reportMeta, reportRow } from '../_lib/final-report';
 import { countMismatch } from '../_lib/security-count';
 import { planResume, resumeFrom, saveAccount } from '../_lib/registered-account';
@@ -22,7 +23,7 @@ import { adminSession, checkAdminSession, loginAdmin } from '../_lib/admin-login
 import { lockRun } from '../_lib/run-lock';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog, recoverFromPopup } from '../_lib/popups';
 
-const REAL_NAME = 'autotest';
+const REAL_NAME = IDENTITY.name;
 const BANK_BRANCH = '朝阳支行';
 
 const base = () => env('TESTENV_H5_URL').replace(/\/?$/, '/');
@@ -368,8 +369,13 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   const who = `${envLabel()} ${p.username}`;
   reportMeta(testInfo, {
     mode: loginOnly ? '只登录' : registerOnly ? '只注册' : resume ? '补绑' : '完整流程', account: p.username,
-    next: loginOnly ? '看截图停在哪一步，处理后重新登录' : resume ? `处理后发送 /qa 补绑 ${who}，已完成的会自动跳过` : `注册没有确认成功。先${front ? '请有权限的人' : '在后台'}查有没有会员 ${p.username}，没有再重新执行`,
+    next: loginOnly ? '看截图停在哪一步，处理后重新登录' : resume ? `处理后发送 /qa 补绑 ${who}，已完成的会自动跳过` : '没有提交注册，不会产生会员，可以直接重新执行',
   });
+  let submitted = false; // 点过会提交注册的按钮
+  const submitting = () => {
+    submitted = true;
+    reportMeta(testInfo, { next: `注册没有确认成功。先${front ? '请有权限的人' : '在后台'}查有没有会员 ${p.username}，没有再重新执行` });
+  };
   if (front && !registerOnly && !loginOnly) reportMeta(testInfo, { notice: '生产不登录后台，查不到邮箱验证码，本次没有绑定邮箱' });
   if (loginOnly) reportRow(testInfo, { id: 'LOGIN', name: '登录已有账号', expected: '「我的」页显示该用户名', match: '^(?:FAIL )?LOGIN|^CP1-2' });
   else for (const id of registerOnly ? ['S1'] : resume ? resume.only : Object.keys(STEPS).filter((id) => !front || id !== 'S9')) reportRow(testInfo, { id, name: STEPS[id][0], expected: STEPS[id][1] });
@@ -412,7 +418,8 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
           await fn();
         } catch (first) {
           // 弹窗兜底第 2 层：有未登记的遮挡弹窗就关掉，整段重试一次（每段从入口重新进入，被挡住的那步没生效）
-          if (!(await recoverFromPopup(page))) throw first;
+          // 注册提交过就不能整段重来，否则可能重复注册
+          if ((id === 'S1' && submitted) || !(await recoverFromPopup(page))) throw first;
           testInfo.annotations.push({ type: `${id} 弹窗重试`, description: `首次失败：${errorLine(first)}` });
           await fn();
         }
@@ -475,13 +482,20 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
 
   await seg('S1', '注册新账号', [], async () => {
     await openHomeAuth(page, base() + 'zh/', '注册');
-    await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(p.username);
-    await fillSecret(page.getByRole('textbox', { name: '请输入密码 8-16位数字+字母', exact: true }), password);
-    await fillSecret(page.getByRole('textbox', { name: '请再次输入密码', exact: true }), password);
+    const secret = (hint: string) => fillSecret(page.getByRole('textbox', { name: hint, exact: true }), password);
+    if (front) {
+      await fillAccountPage(page, p.username, secret);
+      await fillIdentityPage(page);
+    } else {
+      await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(p.username);
+      await secret('请输入密码 8-16位数字+字母');
+      await secret('请再次输入密码');
+    }
     await clearToasts(page);
+    submitting();
     await page.getByRole('button', { name: '注册', exact: true }).nth(1).click();
     await toast('CP1-1', '注册成功');
-    await expect(page.getByRole('textbox', { name: '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
+    await expect(page.getByRole('textbox', { name: front ? '请输入证件上的姓名' : '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
     saveNew(''); // 此时还没有支付密码
     await dismissPopups(page);
     await page.getByRole('button', { name: '我的', exact: true }).click();
@@ -494,9 +508,14 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   await seg('S2', '完善真实姓名', ['S1'], async () => {
     await dismissPopups(page);
     await page.getByRole('button', { name: '查看个人资料', exact: true }).click();
-    await page.getByText('完善信息，获取生日福利').first().click();
-    await page.getByRole('textbox', { name: '请输入您的真实姓名', exact: true }).fill(REAL_NAME);
-    await visibleLast(page, 'button', '提交').click();
+    let named: boolean | undefined;
+    // 生产注册时已填过姓名，这里只核对
+    if (front) await expect.poll(async () => (named = nameBound(await page.locator('body').innerText())), { timeout: 20_000, message: '个人资料页没认出姓名状态' }).toBeDefined();
+    if (!named) {
+      await page.getByText('完善信息，获取生日福利').first().click();
+      await page.getByRole('textbox', { name: '请输入您的真实姓名', exact: true }).fill(REAL_NAME);
+      await visibleLast(page, 'button', '提交').click();
+    }
     // CP2-1：姓名一行显示首字母 + **（实跑 a**）
     await expect(page.locator('body'), 'CP2-1 姓名脱敏').toContainText(new RegExp(`姓名\\s*${REAL_NAME[0]}\\*\\*`), { timeout: 15_000 });
     await checkpointShot(page, testInfo, 'CP2-1 个人资料');
