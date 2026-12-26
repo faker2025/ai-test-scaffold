@@ -374,7 +374,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   let submitted = false; // 点过会提交注册的按钮
   const submitting = () => {
     submitted = true;
-    reportMeta(testInfo, { next: `注册没有确认成功。先${front ? '请有权限的人' : '在后台'}查有没有会员 ${p.username}，没有再重新执行` });
+    reportMeta(testInfo, { next: '注册没有确认成功，处理后可以直接重新执行' });
   };
   if (front && !registerOnly && !loginOnly) reportMeta(testInfo, { notice: '生产不登录后台，查不到邮箱验证码，本次没有绑定邮箱' });
   if (loginOnly) reportRow(testInfo, { id: 'LOGIN', name: '登录已有账号', expected: '「我的」页显示该用户名', match: '^(?:FAIL )?LOGIN|^CP1-2' });
