@@ -77,6 +77,20 @@ interface PatternOcrJson {
   answer?: string;
 }
 
+/** 验证码图片加载时弹层会显示「加载中...」，等到它消失再截图，否则截到空占位图。 */
+async function waitCaptchaReady(page: Page, timeoutMs = 15_000): Promise<void> {
+  const loading = page.getByText(/加载中/).filter({ visible: true });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await loading.count().catch(() => 0)) === 0) {
+      await page.waitForTimeout(200); // 等画布绘制完成
+      return;
+    }
+    await page.waitForTimeout(200);
+  }
+  throw new Error('注册图形验证码一直显示加载中');
+}
+
 /** 调用本地脚本识别当前截图里的算式验证码，返回要填入的答案。答案不写日志。 */
 export function recognizeRegisterCaptchaPng(
   png: Buffer,
@@ -99,7 +113,10 @@ export function recognizeRegisterCaptchaPng(
     throw new Error(`调用注册验证码识别脚本失败：${err.message}`);
   }
   if (res.status === 3) throw new Error('注册图形验证码识别缺少依赖，请检查 scripts/requirements-ocr.txt');
-  if (res.status === 4) throw new Error('注册图形验证码识别不可用');
+  if (res.status === 4) {
+    const detail = res.stderr.toString('utf8').split('\n').find((l) => l.startsWith('[FAIL]'))?.replace('[FAIL]', '').trim();
+    throw new Error(`注册图形验证码识别不可用${detail ? `（${detail}）` : ''}`);
+  }
   if (res.status !== 0) throw new Error(`注册验证码识别脚本退出码 ${res.status}`);
   let parsed: PatternOcrJson;
   try {
@@ -129,7 +146,6 @@ export async function handleRegisterCaptcha(page: Page, opts: RegisterCaptchaOpt
     await page.waitForTimeout(200);
   }
   if (!seen) return false;
-  await page.waitForTimeout(250);
 
   const maxAttempts = opts.maxAttempts ?? 3;
   const settleMs = opts.settleMs ?? 8_000;
@@ -140,11 +156,12 @@ export async function handleRegisterCaptcha(page: Page, opts: RegisterCaptchaOpt
     opts.onProgress?.(`[注册验证码] 第 ${attempt}/${maxAttempts} 次自动识别`);
     let answer: string;
     try {
+      await waitCaptchaReady(page);
       const png = await page.screenshot({ type: 'png', animations: 'disabled' });
       answer = await recognize(png);
     } catch (e) {
       lastError = (e as Error).message;
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(800);
       continue;
     }
 

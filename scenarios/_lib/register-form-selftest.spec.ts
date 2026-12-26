@@ -44,12 +44,15 @@ test('出生日期回显不对就停下', async ({ page }) => {
 });
 
 // 生产注册提交时可能弹出图形验证码「请输入图案的值」：自动识别、填写并提交。
-const withCaptcha = (page: Page) => page.setContent(`<body>
+const withCaptcha = (page: Page, loadDelayMs = 0) => page.setContent(`<body>
   <div id=p2><input placeholder="请输入证件上的姓名"><button onclick="showCaptcha()">注册</button></div>
-  <div id=cap hidden><h3>请输入图案的值</h3><input placeholder="请输入"><button onclick="solve()">提交</button></div>
+  <div id=cap hidden><h3>请输入图案的值</h3><div id=load>加载中...</div><input placeholder="请输入"><button onclick="solve()">提交</button></div>
   <script>
     window.hits = [];
-    window.showCaptcha = () => { cap.hidden = false; };
+    window.showCaptcha = () => {
+      cap.hidden = false;
+      ${loadDelayMs > 0 ? `setTimeout(() => load.remove(), ${loadDelayMs});` : 'load.remove();'}
+    };
     window.solve = () => {
       const value = cap.querySelector('input').value;
       hits.push(value);
@@ -84,4 +87,21 @@ test('注册图形验证码识别答案不对，重试后仍失败就报错', as
     recognize: async () => '9',
   })).rejects.toThrow(/自动识别 2 次未通过/);
   expect(await page.evaluate('hits')).toEqual(['9', '9']);
+});
+
+test('验证码加载中时等加载完再识别，不截空占位图', async ({ page }) => {
+  await withCaptcha(page, 600);
+  await page.getByRole('button', { name: '注册' }).click();
+  let loadingWhenOcr = true;
+  const handled = await handleRegisterCaptcha(page, {
+    isDone: async () => page.locator('#p2').isHidden(),
+    detectMs: 2_000,
+    settleMs: 1_000,
+    recognize: async () => {
+      loadingWhenOcr = await page.getByText(/加载中/).isVisible().catch(() => false);
+      return '0';
+    },
+  });
+  expect(handled).toBe(true);
+  expect(loadingWhenOcr).toBe(false);
 });
