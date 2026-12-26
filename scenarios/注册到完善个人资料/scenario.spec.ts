@@ -319,7 +319,7 @@ function errorLine(e: unknown): string {
 type SegResult = 'PASS' | 'FAIL' | 'BLOCKED' | 'SKIP';
 /** 最终报告里的步骤和预期，与 scenario.md 的检查点一致 */
 const STEPS: Record<string, [string, string]> = {
-  S1: ['注册新账号', '提示「注册成功」，「我的」页显示新用户名和「加入OP7 已 0 天」'],
+  S1: ['注册新账号', '提示「注册成功」，「我的」页显示新用户名和 0 天入会天数'],
   S2: ['完善真实姓名', '个人资料页姓名显示为首字母加 **'],
   S3: ['设置支付密码', '提示「设置成功」，安全中心显示支付密码「已完成」'],
   S4: ['绑定微软安全令牌', '提示「绑定成功」，安全中心显示微软安全令牌「已完成」'],
@@ -506,7 +506,8 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
     await page.getByRole('button', { name: '我的', exact: true }).click();
     // CP1-2
     await expect(page.getByText(p.username, { exact: true }).first(), 'CP1-2 用户名').toBeVisible({ timeout: 20_000 });
-    await expect(page.locator('body'), 'CP1-2 入会天数').toContainText(/加入OP7\s*已\s*0\s*天/);
+    // 2026-12-26 生产页面文案改为「已加入大家庭 0 天」，测试环境仍可能是旧文案
+    await expect(page.locator('body'), 'CP1-2 入会天数').toContainText(/加入(?:OP7\s*已|大家庭)\s*0\s*天/);
     await checkpointShot(page, testInfo, 'CP1-2 我的页');
   });
 
