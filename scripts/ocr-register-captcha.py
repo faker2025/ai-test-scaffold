@@ -6,9 +6,9 @@
   python scripts/ocr-register-captcha.py --check
 
 输入可以是验证码画布本身，也可以是包含弹层的整页截图。
-识别思路按 read_symbols.py：先找最大浅色题面，按五个字符等分；每格取主色描边，
-等号和问号看描边内部浅色笔画，运算符去细线后按宽高比和四角分布判断，
-数字交给 ddddocr；最后只计算「一位数字 运算符 一位数字 = ?」。
+识别思路按 read_symbols.py：先找最大浅色题面，按五个字符等分；每格取主色描边。
+数字格只交给 ddddocr。等号看上下两段横条，问号看上宽下窄的轮廓；
+运算符去细线后按宽高比和四角分布判断。最后只计算「一位数字 运算符 一位数字 = ?」。
 
 退出码：0 成功；2 用法错误；3 缺少依赖；4 识别不可用。
 识别结果只在内存中返回给调用方，不落盘、不打印答案。
@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 EXIT_OK, EXIT_USAGE, EXIT_NO_ENGINE, EXIT_UNUSABLE = 0, 2, 3, 4
-ALLOWED = ("0123456789?", "+-×÷", "0123456789?", "=", "0123456789?")
+ALLOWED = ("0123456789", "+-×÷", "0123456789", "=", "?")
 NORMALIZE_OP = str.maketrans("xX*/−", "×××÷-")
 
 
@@ -164,13 +164,76 @@ def punctuation(cv, inside):
     return None
 
 
+def ink_runs(inside, min_width=8):
+    """按行统计内部笔画宽度，把连续有笔画的行收成一段。"""
+    widths = (inside > 0).sum(axis=1)
+    runs = []
+    start = None
+    for i, width in enumerate(widths):
+        if width >= min_width and start is None:
+            start = i
+        elif width < min_width and start is not None:
+            runs.append((start, i, int(widths[start:i].max())))
+            start = None
+    if start is not None:
+        runs.append((start, len(widths), int(widths[start:].max())))
+    return runs
+
+
+def is_equals(inside):
+    """等号是上下两段横条，中间空开。下横条被噪声切短时，仍按两段横条认。"""
+    runs = ink_runs(inside)
+    if len(runs) != 2:
+        return False
+    (top0, top1, top_w), (bot0, bot1, bot_w) = runs
+    top_h, bot_h = top1 - top0, bot1 - bot0
+    gap = bot0 - top1
+    return (
+        top_h <= 18
+        and bot_h <= 18
+        and top_w >= 18
+        and bot_w >= 18
+        and top_w > top_h
+        and bot_w > bot_h
+        and gap >= 3
+        and 0.45 < bot_w / top_w < 1.8
+    )
+
+
+def is_question(np, inside):
+    """问号上宽下窄：上面是弯钩，下面收成竖笔。点和弯钩粘在一起时也按这个轮廓认。"""
+    rows = np.where(inside.max(axis=1) > 0)[0]
+    cols = np.where(inside.max(axis=0) > 0)[0]
+    if len(rows) < 20 or len(cols) < 8:
+        return False
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    height, width = y1 - y0, x1 - x0
+    if height < 1.3 * width:
+        return False
+    widths = (inside[y0:y1, x0:x1] > 0).sum(axis=1)
+    upper = int(widths[: max(1, height // 2)].max())
+    lower = int(np.median(widths[int(height * 0.65) :]))
+    return upper >= 16 and 0 < lower <= 0.6 * upper
+
+
 def recognize(cv, np, image, ocr):
     masks = [outline_mask(np, cell) for cell in split_cells(cv, np, image)]
     interiors = [inside_mask(cv, np, mask) for mask in masks]
     result = []
     for i, (mask, inside) in enumerate(zip(masks, interiors)):
-        char = operator(cv, np, mask) if i == 1 else punctuation(cv, inside)
-        if char is None and cv.countNonZero(mask) > 50:
+        char = None
+        if i == 1:
+            char = operator(cv, np, mask)
+        elif i == 3:
+            marked = punctuation(cv, inside)
+            char = "=" if marked == "=" or is_equals(inside) else None
+        elif i == 4:
+            marked = punctuation(cv, inside)
+            char = "?" if marked == "?" or is_question(np, inside) else None
+        # 数字格不走问号判断。空心的 5 会被旧规则认成问号，而 ddddocr 能读出 5。
+        # 运算符格形状判断不出时仍用 ddddocr 兜底（如被噪声线覆盖的 +）。
+        if char is None and i in (0, 1, 2) and cv.countNonZero(mask) > 50:
             data = cv.imencode(".png", 255 - mask)[1].tobytes()
             char = unicodedata.normalize("NFKC", ocr.classification(data)).strip()
             char = char.translate(NORMALIZE_OP)
