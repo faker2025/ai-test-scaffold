@@ -110,7 +110,7 @@ description: 把测试人员用 Playwright codegen 录下的业务链路（如�
 | 2FA 动态码（TOTP），已有账号 | 优先请开发在测试环境给测试账号开固定码或白名单；否则在 `test-env.toml` 账号下配置 `totp_secret`，AI 执行时用 `python scripts/test-env.py totp <账号键>` 取码，脚本用 `_lib/testenv.ts` 的 `totp()` |
 | 2FA 绑定（密钥在绑定页临时生成，如注册后绑定） | 见下方「注册时绑定 2FA」 |
 | 短信 / 邮件验证码 | 测试环境固定码、或开发提供的查询接口；都没有时该步标「需人工输入」，执行到此停下 |
-| 图形验证码、滑块 | 登录页的图形验证码：测试环境用 `scripts/ocr-captcha.py` 识别（脚本用 `_lib/captcha.ts` 的 `solveCaptcha()`，整条登录用 `_lib/admin-login.ts` 的 `loginAdmin()`）；失败换一张重试 3 次仍不通过，标「需人工处理」。其他环节（注册、支付）的验证码与滑块默认不识别，请开发在测试环境关闭或给白名单。注册页「请输入图案的值」例外：用 `scripts/ocr-register-captcha.py` 识别整页截图里的算式并填答案（脚本侧 `handleRegisterCaptcha()`），识别结果不写进脚本或记录 |
+| 图形验证码、滑块 | 登录页的图形验证码：测试环境用 `scripts/ocr-captcha.py` 识别（脚本用 `_lib/captcha.ts` 的 `solveCaptcha()`，整条登录用 `_lib/admin-login.ts` 的 `loginAdmin()`）；失败换一张重试 3 次仍不通过，标「需人工处理」。登录页滑块：用 `scripts/ocr-slider.py` 匹配缺口并拖动（脚本侧 `solveSliderIfVisible()`），失败重试 3 次；结果不写进记录。其他环节（注册、支付）的验证码与滑块默认不识别，请开发在测试环境关闭或给白名单。注册页「请输入图案的值」例外：用 `scripts/ocr-register-captcha.py` 识别整页截图里的算式并填答案（脚本侧 `handleRegisterCaptcha()`），识别结果不写进脚本或记录 |
 | 支付、充值、取款 | 只走支付沙箱；场景元信息写明环境限制 |
 | 外部系统回调（如到账通知） | 写明等待方式和超时时间；超时记 BLOCKED，不判失败 |
 
@@ -207,7 +207,7 @@ description: 把测试人员用 Playwright codegen 录下的业务链路（如�
 ❌ 把录制那一次页面上显示的余额、提示直接当成预期，不标待确认  
 ❌ 没有录制文件，凭用户一句话编出整条链路的步骤和定位  
 ❌ 注册类场景沿用录制时的用户名，导致第二次运行就失败  
-❌ 识别生产环境 / 第三方站点的验证码、滑块；把登录验证码的识别结果写进 `scenario.md`、脚本或执行记录  
+❌ 识别第三方站点的验证码、滑块；把登录验证码或滑块的识别结果写进 `scenario.md`、脚本或执行记录
 ❌ 把注册时绑定 2FA 的密钥写进 `scenario.md`、执行记录或截图  
 ❌ 从原始录制直接生成脚本，跳过场景定义
 

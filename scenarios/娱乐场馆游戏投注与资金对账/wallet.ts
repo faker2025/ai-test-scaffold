@@ -2,6 +2,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { env, totp } from '../_lib/testenv';
 import { dismissPopups, installPopupGuard, openHomeAuth } from '../_lib/popups';
+import { solveSliderIfVisible } from '../_lib/slider-captcha';
 import { clearToasts, installToastRecorder, readToasts } from '../_lib/toasts';
 import { LoginFailed, privateText, safeReason, scrub } from './evidence';
 import type { Attempt, Shot, Venue } from './model';
@@ -51,8 +52,19 @@ export async function loginMember(page: Page, role = 'CASH_USER'): Promise<void>
     await page.getByRole('textbox', { name: '请输入密码', exact: true }).fill(env(`TESTENV_ACCOUNTS_${role}_PASSWORD`));
     await clearToasts(page);
     await page.getByRole('button', { name: '登录', exact: true }).nth(1).click();
-    await expect.poll(async () => await payment.isVisible() || await identity.isVisible() || !await form.isVisible(),
-      { timeout: 120_000 }).toBe(true);
+    const loginDone = async () => await payment.isVisible() || await identity.isVisible() || !(await form.isVisible());
+    const loginBy = Date.now() + 120_000;
+    while (Date.now() < loginBy) {
+      if (await loginDone()) break;
+      at = '登录滑块验证';
+      if (await solveSliderIfVisible(page, { isDone: loginDone, onProgress: (m) => console.log(m) })) {
+        at = '用户名和密码';
+        continue;
+      }
+      at = '用户名和密码';
+      await page.waitForTimeout(250);
+    }
+    if (!(await loginDone())) throw new Error('登录提交后 120 秒没有返回');
     if (await payment.isVisible()) {
       at = '支付密码';
       requireSite(page);
@@ -88,6 +100,7 @@ export async function loginFailed(page: Page, at: string, role: string, e: unkno
     .filter(t => /错误|失败|不正确|不存在|锁定|冻结|禁用|停用|频繁|过期|超时|维护|网络|稍后/.test(t)).at(-1);
   const member = process.env[`TESTENV_ACCOUNTS_${role}_USERNAME`];
   const why = missing && !process.env[`TESTENV_ACCOUNTS_${role}_${missing}`] ? '账号文件里没有配置'
+    : /^登录滑块/.test(at) ? safeReason(e)
     : tip ? '页面提示「' + scrub(member ? tip.replaceAll(member, '***') : tip).slice(0, 60) + '」'
     : waiting ? '按钮一直是「登录中...」，登录接口没有返回'
     : /^(打开|「我的」)/.test(at) ? safeReason(e) : '页面没有给出提示';

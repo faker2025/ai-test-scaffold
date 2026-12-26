@@ -205,6 +205,7 @@ python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即�
 - 换了环境或升级识别库后复核：`CAPTCHA_SELFTEST=1 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/captcha-selftest.spec.ts" --project=pc`（会真实登录一次）
 - 边界：只在测试环境、只用于登录；识别出的字符不写进执行记录、`fail.md` 或截图，见 [rules/security-boundary.md](../rules/security-boundary.md) §6
 - 注册环节的图形验证码（生产注册的「请输入图案的值」）由 `scripts/ocr-register-captcha.py` 本地识别：按笔画粗细和颜色分离符号、数字用 ddddocr、运算符按几何形状判断并安全求值；`_lib/register-form.ts` 的 `handleRegisterCaptcha()` 负责截图、填写和提交，最多 3 次，失败就报错。不联网、不调第三方打码平台
+- 会员登录的 GeeTest 滑块（「请拖动滑块完成拼图」）由 `_lib/slider-captcha.ts` 处理：读取 `.geetest_bg` / `.geetest_slice_bg` 图片，调用 `scripts/ocr-slider.py` 本地匹配缺口，再拖动 `.geetest_btn`；失败重试最多 3 次，结果不写进记录
 
 ## 遮挡弹窗兜底（`_lib/popups.ts`）
 
