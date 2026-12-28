@@ -483,9 +483,10 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
   await seg('S1', '注册新账号', [], async () => {
     await openHomeAuth(page, base() + 'zh/', '注册');
     const secret = (hint: string) => fillSecret(page.getByRole('textbox', { name: hint, exact: true }), password);
+    let twoPages = false;
     if (front) {
-      await fillAccountPage(page, p.username, secret);
-      await fillIdentityPage(page);
+      twoPages = await fillAccountPage(page, p.username, secret);
+      if (twoPages) await fillIdentityPage(page);
     } else {
       await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(p.username);
       await secret('请输入密码 8-16位数字+字母');
@@ -500,7 +501,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
       onProgress: (text) => console.log(text),
     });
     await toast('CP1-1', '注册成功');
-    await expect(page.getByRole('textbox', { name: front ? '请输入证件上的姓名' : '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
+    await expect(page.getByRole('textbox', { name: twoPages ? '请输入证件上的姓名' : '请输入用户名', exact: true }), '注册表单未关闭').toBeHidden({ timeout: 60_000 });
     saveNew(''); // 此时还没有支付密码
     await dismissPopups(page);
     await page.getByRole('button', { name: '我的', exact: true }).click();
@@ -515,7 +516,7 @@ test('注册到完善个人资料', async ({ page, browser, headless }, testInfo
     await dismissPopups(page);
     await page.getByRole('button', { name: '查看个人资料', exact: true }).click();
     let named: boolean | undefined;
-    // 生产注册时已填过姓名，这里只核对
+    // 生产两页表单注册时已填过姓名，这里只核对；一页表单没填过，照常填
     if (front) await expect.poll(async () => (named = nameBound(await page.locator('body').innerText())), { timeout: 20_000, message: '个人资料页没认出姓名状态' }).toBeDefined();
     if (!named) {
       await page.getByText('完善信息，获取生日福利').first().click();

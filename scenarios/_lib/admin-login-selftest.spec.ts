@@ -218,6 +218,41 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
   }
 });
 
+test('无会话时 check-admin-session 走登录预检并尝试登录，不报未尝试登录', async ({}, info) => {
+  test.setTimeout(120_000);
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end('<form><input id="loginName"><input id="password"><input id="code"><img alt="验证码" src="data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'80\' height=\'30\'/>"><button type="submit">登录</button></form>');
+  });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts-nosession'), py = process.env.PYTHON ?? 'python';
+  mkdirSync(accounts, { recursive: true });
+  const conf = `[uat]\nadmin_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/"\n[uat.accounts.admin]\nusername = "mock_cli"\npassword = "mock"\n`;
+  for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
+  const env = { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1',
+    SAVE_SESSION: 'check-cookie' };
+  let iteration = 0;
+  const run = (cmd: string) => new Promise<string>(r => {
+    let out = '';
+    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('nosession-' + ++iteration)], { cwd: root, env });
+    for (const s of [child.stdout, child.stderr]) s.on('data', d => out += d);
+    child.on('close', () => r(out));
+  });
+  try {
+    const out = await run('check-admin-session');
+    expect(out).toContain('命令=check-admin-session 模式=登录预检');
+    expect(out).toContain('模式=登录预检');
+    expect(out).toContain('没有已保存会话，开始账号密码登录');
+    expect(out).toMatch(/开始账号密码登录|已尝试账号密码登录/);
+    expect(out).not.toContain('没有可读取的后台会话');
+    expect(out).not.toContain('模式=仅校验会话');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 // 仅用本地合成数字图覆盖实际 OCR 子进程。没有安装可选依赖时，其他分支仍可独立自测。
 test.describe('本地合成图', () => {
   test.skip(process.env.ADMIN_OCR_OFFLINE_TEST !== '1', '设置 ADMIN_OCR_OFFLINE_TEST=1 运行合成图验证');

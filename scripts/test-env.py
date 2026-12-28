@@ -7,7 +7,7 @@
   python scripts/test-env.py mcp-refresh          # 改过 test-env.toml 后一键生效：必要时重新生成 secrets.env，并停掉加载了旧密钥的 Playwright MCP（下次调用自动重启）；加 --dry-run 只预览
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
   python scripts/test-env.py save-admin-session   # 用账号密码 + 本地 OCR 自动登录后台并保存登录态；加 --manual 改由人在窗口输入验证码
-  python scripts/test-env.py check-admin-session  # 检查后台登录态，失效时自动登录并保存。只限测试环境
+  python scripts/test-env.py check-admin-session  # 检查后台登录态；没有会话或失效时自动登录并保存。只限测试环境
   python scripts/test-env.py save-admin-cookie    # 从标准输入读本人登录后台后复制的 Cookie，验证能用才保存。只限测试环境，不打印任何值
   python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password，可选 totp_secret、pay_password），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
   python scripts/test-env.py save-account cash_user --from <用户名>  # 把文件里已保存的会员设为默认付款会员，不用再输密码；账号键 user（收款会员）只需要 username
@@ -494,9 +494,11 @@ def cmd_save_admin_session(args: list[str]) -> int:
     return cmd_run([*cmd, *args])
 
 
-def cmd_check_admin_session(args: list[str], only_check: bool = False) -> int:
-    """检查后台登录态；默认失效时自动用 OCR 登录并保存，only_check 时只检查。"""
-    os.environ["SAVE_SESSION"] = "check-cookie" if only_check else "check"
+def cmd_check_admin_session(args: list[str]) -> int:
+    """检查后台登录态；没有会话、会话无效或过期时自动用账号密码 + OCR 登录并保存。"""
+    os.environ["SAVE_SESSION"] = "check"
+    os.environ.pop("SAVE_ADMIN_COOKIE_VERIFY", None)
+    print("[后台预检] 命令=check-admin-session 模式=登录预检，没有会话或会话失效时自动登录", flush=True)
     code = cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
                     "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", *args])
     print("[OK] 后台登录状态可用" if code == 0 else "[FAIL] 后台登录状态不可用，原因见上面的输出")
@@ -531,8 +533,14 @@ def cmd_save_admin_cookie(args: list[str]) -> int:
     code = 1
     write(json.dumps({"cookies": cookies, "origins": []}).encode())
     try:
-        code = cmd_check_admin_session(args, only_check=True)
+        os.environ["SAVE_SESSION"] = "check-cookie"
+        os.environ["SAVE_ADMIN_COOKIE_VERIFY"] = "1"
+        print("[后台预检] 命令=save-admin-cookie 模式=仅校验会话，未尝试登录", flush=True)
+        code = cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
+                        "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", *args])
+        print("[OK] 后台登录状态可用" if code == 0 else "[FAIL] 后台登录状态不可用，原因见上面的输出")
     finally:
+        os.environ.pop("SAVE_ADMIN_COOKIE_VERIFY", None)
         if code != 0:  # 不能用就还原，不顶掉原来的
             write(old) if old is not None else file.unlink()
     print("[OK] 已保存，请删除带 Cookie 的消息" if code == 0 else "[FAIL] 后台会话校验未通过，没有保存。原因见上方校验结果")
