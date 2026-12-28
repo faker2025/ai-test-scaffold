@@ -6,8 +6,8 @@
   python scripts/test-env.py check                # 检查 secrets.env 是否齐全、是否比 test-env.toml 新（只输出密钥名）
   python scripts/test-env.py mcp-refresh          # 改过 test-env.toml 后一键生效：必要时重新生成 secrets.env，并停掉加载了旧密钥的 Playwright MCP（下次调用自动重启）；加 --dry-run 只预览
   python scripts/test-env.py run <命令…>          # 把当前环境的地址、账号、密码注入为 TESTENV_* 环境变量后运行命令（场景脚本用），不打印任何值
-  python scripts/test-env.py save-admin-session   # 打开后台登录页（预填账号密码），手动输入验证码登录后自动保存登录态到 .playwright-mcp/storage/，供场景脚本复用
-  python scripts/test-env.py check-admin-session  # 检查保存的后台登录状态还能不能用。只限测试环境
+  python scripts/test-env.py save-admin-session   # 用账号密码 + 本地 OCR 自动登录后台并保存登录态；加 --manual 改由人在窗口输入验证码
+  python scripts/test-env.py check-admin-session  # 检查后台登录态，失效时自动登录并保存。只限测试环境
   python scripts/test-env.py save-admin-cookie    # 从标准输入读本人登录后台后复制的 Cookie，验证能用才保存。只限测试环境，不打印任何值
   python scripts/test-env.py save-account <账号键>  # 从标准输入读 JSON（username、password，可选 totp_secret、pay_password），写入当前配置文件；文件不存在时从同目录 base.toml 复制。不打印任何值
   python scripts/test-env.py save-account cash_user --from <用户名>  # 把文件里已保存的会员设为默认付款会员，不用再输密码；账号键 user（收款会员）只需要 username
@@ -412,8 +412,7 @@ def cmd_run(args: list[str]) -> int:
     child_env["TESTENV_NAME"] = name
     if env.get("production") is True:
         child_env["TESTENV_PRODUCTION"] = "true"
-    elif path.with_name("base.toml").is_file():  # 团队机器：后台用本人登录好的状态，存在账号目录里共用，不自动识别验证码
-        child_env["ADMIN_SESSION_ONLY"] = "1"
+    elif path.with_name("base.toml").is_file():  # 团队机器：后台登录态存在账号目录里共用
         child_env["ADMIN_STORAGE"] = admin_storage(path, name)
     child_env.setdefault("PYTHON", sys.executable)  # 有的机器没有 python 命令，脚本沿用当前解释器
     print(f"[OK] 环境 {name}：已注入 {len(variables)} 个 TESTENV_* 变量（不显示值），运行：{' '.join(args)}", flush=True)
@@ -480,15 +479,24 @@ def cmd_totp(args: list[str]) -> int:
 
 
 def cmd_save_admin_session(args: list[str]) -> int:
-    """手动登录后台并保存登录态（验证码由人输入，不做识别）。"""
+    """登录后台并保存登录态：默认本地 OCR 自动识别，--manual 改由人在窗口输入。"""
+    manual = "--manual" in args
+    args = [a for a in args if a != "--manual"]
     os.environ["SAVE_SESSION"] = "1"
-    return cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
-                    "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", "--headed", *args])
+    if manual:
+        os.environ["SAVE_SESSION_MANUAL"] = "1"
+    else:
+        os.environ.pop("SAVE_SESSION_MANUAL", None)
+    cmd = ["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
+           "scenarios/_tools/save-admin-session.spec.ts", "--project=pc"]
+    if manual:
+        cmd.append("--headed")
+    return cmd_run([*cmd, *args])
 
 
-def cmd_check_admin_session(args: list[str]) -> int:
-    """只检查，不登录、不识别验证码。"""
-    os.environ.update(SAVE_SESSION="check", ADMIN_SESSION_ONLY="1")
+def cmd_check_admin_session(args: list[str], only_check: bool = False) -> int:
+    """检查后台登录态；默认失效时自动用 OCR 登录并保存，only_check 时只检查。"""
+    os.environ.update(SAVE_SESSION="check", ADMIN_CHECK_ONLY="1" if only_check else "0")
     code = cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
                     "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", *args])
     print("[OK] 后台登录状态可用" if code == 0 else "[FAIL] 后台登录状态不可用，原因见上面的输出")
@@ -523,7 +531,7 @@ def cmd_save_admin_cookie(args: list[str]) -> int:
     code = 1
     write(json.dumps({"cookies": cookies, "origins": []}).encode())
     try:
-        code = cmd_check_admin_session(args)
+        code = cmd_check_admin_session(args, only_check=True)
     finally:
         if code != 0:  # 不能用就还原，不顶掉原来的
             write(old) if old is not None else file.unlink()

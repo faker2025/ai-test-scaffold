@@ -49,6 +49,8 @@ export interface AdminLoginOptions {
   manualWaitMs?: number;
   /** 开始等人输入时调用，用来通知发起人 */
   onManual?: (text: string) => void | Promise<void>;
+  /** 只检查登录态，不自动登录（保存 Cookie 前校验用） */
+  onlyCheck?: boolean;
 }
 
 export interface AdminLoginResult {
@@ -106,15 +108,13 @@ export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: str
   }
 }
 
-/** 团队机器只用人登录好的状态，不自动识别验证码 */
-const sessionOnly = () => process.env.ADMIN_SESSION_ONLY === '1' && !production();
-
-/** 提交前确认登录态还有效，免得提交后才发现查不了单 */
-export async function checkAdminSession(headless: boolean): Promise<void> {
-  if (!sessionOnly()) return;
+/** 确认后台登录态可用；失效时自动用账号密码 + 本地 OCR 登录并保存状态（onlyCheck 时只检查） */
+export async function checkAdminSession(headless: boolean, opts: { onlyCheck?: boolean } = {}): Promise<void> {
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
-    await loginAdmin(await browser.newPage(adminSession()), { storageStatePath: false });
+    const page = await browser.newPage(adminSession());
+    if (opts.onlyCheck) await loginAdmin(page, { storageStatePath: false, onlyCheck: true });
+    else await loginAdmin(page);
   } finally {
     await browser.close();
   }
@@ -172,7 +172,7 @@ function ocrFailure(error: Error): string {
 
 /** AI 试玩的后台核单晚于前台操作，先检查依赖；不打开后台、不触发登录。 */
 export function preflightAdminOcr(opts: Pick<AdminLoginOptions, 'captcha' | 'manualFallback'>): void {
-  if (!preferAdminOcr() || sessionOnly()) return;
+  if (!preferAdminOcr()) return;
   try {
     checkOcrReady(opts.captcha);
     console.log('[后台登录] OCR 依赖就绪，尚未登录');
@@ -207,11 +207,9 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     console.log('[后台登录] 复用有效登录态，未调用 OCR');
     return { alreadyLoggedIn: true, attempts: 0 };
   }
-  if (sessionOnly() && !opts.manualCaptcha) {
-    throw new Error('[阻塞] 后台登录状态无效或已过期。请发起人自己登录后台，再私聊发送「/qa 存后台登录」加 Cookie');
-  }
   await waitLoginForm(page);
   stopOnLoginError((await readLoginError(page)) ?? '');
+  if (opts.onlyCheck) throw new Error('[阻塞] 后台登录状态无效或已过期');
 
   // 首次填表与「重试前重填」共用：提交失败后页面整页重刷，非验证码字段会被清空
   const fillForm = async () => {

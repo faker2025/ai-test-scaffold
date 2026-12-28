@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- 2026-12-27 后台登录改为脚本自动登录：去掉 `ADMIN_SESSION_ONLY` 对 UAT/SIT 自动 OCR 的拦截；`check-admin-session` 登录态失效时自动用账号密码 + 本地 OCR 登录并保存，场景和 `save-admin-session` 同样自动（`--manual` 才人工）；`save-admin-cookie` 校验 Cookie 时仍只检查不自动登录
+- 2026-12-28 生产注册兼容一页和两页表单：有「下一页」走两页，没有就按一页填；SIT、UAT 不变
 - 2026-12-27 登录滑块：页面出现「极验封禁 / Error code: 60500」时立即报错停止重试，不再空等 120 秒或继续点击重试
 - 2026-12-27 登录滑块：按优先级选择 `.geetest_slice_bg`（避免并集选择器先命中外层 `.geetest_slice` 空壳），并支持从子元素、伪元素、图片、画布读取背景图，修复「滑块图片地址为空」
 - 2026-12-27 会员登录支持 GeeTest 滑块验证：新增 `scripts/ocr-slider.py`（本地匹配滑块缺口）和 `_lib/slider-captcha.ts`（读取背景/滑块图、按显示宽度换算距离、模拟鼠标拖动），`wallet.ts` 登录时自动处理，最多重试 3 次；失败写「登录滑块验证」原因，结果不落盘

@@ -141,11 +141,12 @@ test('生产人工入口不可见时不进入人工等待', async ({ page }) => 
     .rejects.toThrow('没有已确认可接管');
 });
 
-test('团队机器只用登录好的状态：失效就停，不识别也不等人工', async ({ page }, info) => {
+test('团队机器登录态失效时自动 OCR 登录；onlyCheck 只检查不登录', async ({ page }, info) => {
   process.env.ADMIN_SESSION_ONLY = '1';
-  expect(() => preflightAdminOcr({ ...broken, manualFallback: false })).not.toThrow();
+  expect(() => preflightAdminOcr({ ...broken, manualFallback: false })).toThrow(/找不到 Python/);
   const asked: string[] = [];
-  await expect(loginAdmin(page, { ...broken, manualFallback: true, onManual: human(page, asked) })).rejects.toThrow('存后台登录');
+  await expect(loginAdmin(page, { ...broken, manualFallback: false, onManual: human(page, asked) })).rejects.toThrow(/找不到 Python/);
+  await expect(loginAdmin(page, { ...broken, manualFallback: false, onlyCheck: true })).rejects.toThrow('后台登录状态无效或已过期');
   expect(asked).toHaveLength(0);
   const file = info.outputPath('session.json');
   expect(adminSession(file)).toEqual({});
