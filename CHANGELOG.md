@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- 2026-12-27 `admin-login.ts` 去掉 `onlyCheck` 抛「后台登录状态无效或已过期」的拦截，登录流程始终可自动 OCR 登录；`save-admin-cookie` 改用独立的 `verifyAdminSession()` 只校验已保存登录态
 - 2026-12-27 `check-admin-session` 改为用独立模式 `SAVE_SESSION=check`，不再依赖 `ADMIN_CHECK_ONLY` 环境变量，确保走到自动 OCR 登录；`save-admin-cookie` 用 `check-cookie` 只校验；日志先输出「检查登录态，失效时自动 OCR 登录并保存」
 - 2026-12-27 后台登录改为脚本自动登录：去掉 `ADMIN_SESSION_ONLY` 对 UAT/SIT 自动 OCR 的拦截；`check-admin-session` 登录态失效时自动用账号密码 + 本地 OCR 登录并保存，场景和 `save-admin-session` 同样自动（`--manual` 才人工）；`save-admin-cookie` 校验 Cookie 时仍只检查不自动登录
 - 2026-12-28 生产注册兼容一页和两页表单：有「下一页」走两页，没有就按一页填；SIT、UAT 不变

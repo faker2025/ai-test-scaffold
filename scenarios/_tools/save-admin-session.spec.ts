@@ -7,7 +7,7 @@
 // SAVE_SESSION=check：确认后台登录态，失效时自动登录并保存（test-env.py check-admin-session）
 // SAVE_SESSION=check-cookie：只检查，不自动登录（save-admin-cookie 校验 Cookie 时用）
 import { test } from '../_lib/browser';
-import { checkAdminSession, DEFAULT_ADMIN_STORAGE, loginAdmin } from '../_lib/admin-login';
+import { checkAdminSession, DEFAULT_ADMIN_STORAGE, loginAdmin, verifyAdminSession } from '../_lib/admin-login';
 
 test.use({ screenshot: 'off' }); // 失败截图会带上登录名
 
@@ -24,5 +24,6 @@ test('保存后台登录态', async ({ page }) => {
 test('检查后台登录态', async ({ headless }) => {
   const mode = process.env.SAVE_SESSION;
   test.skip(mode !== 'check' && mode !== 'check-cookie', '只通过 test-env.py 运行');
-  await checkAdminSession(headless, { onlyCheck: mode === 'check-cookie' });
+  if (mode === 'check-cookie') await verifyAdminSession(headless);
+  else await checkAdminSession(headless);
 });

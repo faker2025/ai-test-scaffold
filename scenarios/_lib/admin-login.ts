@@ -49,8 +49,6 @@ export interface AdminLoginOptions {
   manualWaitMs?: number;
   /** 开始等人输入时调用，用来通知发起人 */
   onManual?: (text: string) => void | Promise<void>;
-  /** 只检查登录态，不自动登录（保存 Cookie 前校验用） */
-  onlyCheck?: boolean;
 }
 
 export interface AdminLoginResult {
@@ -108,14 +106,25 @@ export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: str
   }
 }
 
-/** 确认后台登录态可用；失效时自动用账号密码 + 本地 OCR 登录并保存状态（onlyCheck 时只检查） */
-export async function checkAdminSession(headless: boolean, opts: { onlyCheck?: boolean } = {}): Promise<void> {
-  console.log(`[后台登录] 检查登录态${opts.onlyCheck ? '（只检查）' : '，失效时自动 OCR 登录并保存'}`);
+/** 确认后台登录态可用；失效时自动用账号密码 + 本地 OCR 登录并保存状态 */
+export async function checkAdminSession(headless: boolean): Promise<void> {
+  console.log('[后台登录] 检查登录态，失效时自动 OCR 登录并保存');
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
     const page = await browser.newPage(adminSession());
-    if (opts.onlyCheck) await loginAdmin(page, { storageStatePath: false, onlyCheck: true });
-    else await loginAdmin(page);
+    await loginAdmin(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+/** 只校验已保存的登录态，不自动登录（save-admin-cookie 验证 Cookie 时用） */
+export async function verifyAdminSession(headless: boolean): Promise<void> {
+  const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
+  try {
+    const page = await browser.newPage(adminSession());
+    await page.goto(env('TESTENV_ADMIN_URL'), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    if (!(await isAdminLoggedIn(page))) throw new Error('[阻塞] 后台登录状态无效或已过期');
   } finally {
     await browser.close();
   }
@@ -210,7 +219,6 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
   }
   await waitLoginForm(page);
   stopOnLoginError((await readLoginError(page)) ?? '');
-  if (opts.onlyCheck) throw new Error('[阻塞] 后台登录状态无效或已过期');
 
   // 首次填表与「重试前重填」共用：提交失败后页面整页重刷，非验证码字段会被清空
   const fillForm = async () => {
