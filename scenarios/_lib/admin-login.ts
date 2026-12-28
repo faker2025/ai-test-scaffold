@@ -108,23 +108,44 @@ export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: str
 
 /** 确认后台登录态可用；失效时自动用账号密码 + 本地 OCR 登录并保存状态 */
 export async function checkAdminSession(headless: boolean): Promise<void> {
-  console.log('[后台登录] 检查登录态，失效时自动 OCR 登录并保存');
+  console.log('[后台预检] 模式=登录预检');
+  if (production()) throw new Error('生产后台禁止自动识别，请使用人工验证');
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
     const page = await browser.newPage(adminSession());
-    await loginAdmin(page);
+    const result = await loginAdmin(page, { manualFallback: false });
+    console.log(result.alreadyLoggedIn
+      ? '[后台预检] 复用有效登录态，未尝试登录'
+      : '[后台预检] 登录态失效，已尝试账号密码登录');
   } finally {
     await browser.close();
   }
 }
 
+// 统一抛错位置，避免 Playwright 的报错代码片段带上其他分支的原因。
+function sessionCheckFailed(reason: string): never {
+  throw new Error(`[阻塞] ${reason}，未尝试登录`);
+}
+
 /** 只校验已保存的登录态，不自动登录（save-admin-cookie 验证 Cookie 时用） */
 export async function verifyAdminSession(headless: boolean): Promise<void> {
+  console.log('[后台预检] 模式=仅校验会话，未尝试登录');
+  const session = adminSession();
+  if (!session.storageState) sessionCheckFailed('没有可读取的后台会话');
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
-    const page = await browser.newPage(adminSession());
-    await page.goto(env('TESTENV_ADMIN_URL'), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    if (!(await isAdminLoggedIn(page))) throw new Error('[阻塞] 后台登录状态无效或已过期');
+    const page = await browser.newPage(session);
+    const response = await page.goto(env('TESTENV_ADMIN_URL'), { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      .catch(() => sessionCheckFailed('会话校验时后台页面打开失败'));
+    if (response && !response.ok()) {
+      sessionCheckFailed(`会话校验时后台返回 HTTP ${response.status()}`);
+    }
+    if (await isAdminLoggedIn(page)) return;
+    if (await page.locator(ADMIN_SELECTORS.loginName).first().isVisible()
+        && await page.locator(ADMIN_SELECTORS.password).first().isVisible()) {
+      sessionCheckFailed('后台登录状态无效或已过期，校验时显示登录页');
+    }
+    sessionCheckFailed('后台页面无法识别，会话状态未确认');
   } finally {
     await browser.close();
   }
@@ -217,6 +238,7 @@ export async function loginAdmin(page: Page, opts: AdminLoginOptions = {}): Prom
     console.log('[后台登录] 复用有效登录态，未调用 OCR');
     return { alreadyLoggedIn: true, attempts: 0 };
   }
+  console.log('[后台登录] 登录态失效，开始账号密码登录');
   await waitLoginForm(page);
   stopOnLoginError((await readLoginError(page)) ?? '');
 

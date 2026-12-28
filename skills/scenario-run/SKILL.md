@@ -82,7 +82,7 @@ description: 按场景库 scenarios/ 中的场景定义执行整条业务链路�
    - 2FA（注册时绑定）：按场景定义从绑定页读出明文密钥（快照中的密钥文本或 `otpauth://` 链接），记为本次会话内的 `{totpSecret}`；取码时运行 `echo <totpSecret> | python scripts/test-env.py totp --stdin`，后续段需要动态码时同样用它。AI 执行有往返延迟，剩余不足 15 秒时先等下一个码再取（实测剩 6 秒的码会被拒）；密钥不要出现在对话里，用管道从页面快照文本直接交给 `totp --stdin`
    - `{totpSecret}` 只在本次会话中使用：不写进执行记录、`fail.md`、任何文件；不在显示密钥的页面状态截图，检查点图在绑定完成后再截；执行记录只写「2FA 已绑定」
    - 绑定页没有明文密钥（只有二维码图片）：不识别图片，停下请测试人员处理
-   - 登录页图片验证码（团队机器改用 `/qa` 步骤 3 第 6 条，由发起人自己登录，不识别）：截图页面上**当前显示**的验证码图片到本机临时文件，运行 `python scripts/ocr-captcha.py <图片文件>` 取字符后填入提交；没通过就点一次图片换一张再识别，连续 3 次不通过按「需人工处理」停下。**不要**按图片地址重新请求图片（会让页面上这张失效）；识别结果不写进执行记录、`fail.md` 或截图；跑脚本时对应 `_lib/admin-login.ts` 的 `loginAdmin()`
+   - 登录页图片验证码：UAT、SIT（含团队机器）由脚本 `loginAdmin()` / `check-admin-session` 在登录态失效时自动用账号密码 + 本地 OCR 登录并保存；`/qa` 走步骤 3 第 6 条，不要改成请发起人自己登录或只存 Cookie。AI 逐步执行时：截图页面上**当前显示**的验证码图片到本机临时文件，运行 `python scripts/ocr-captcha.py <图片文件>` 取字符后填入提交；没通过就点一次图片换一张再识别，连续 3 次不通过按「需人工处理」停下。**不要**按图片地址重新请求图片（会让页面上这张失效）；识别结果不写进执行记录、`fail.md` 或截图。生产禁止 OCR
    - 登录页滑块（GeeTest，「请拖动滑块完成拼图」）：脚本侧由 `_lib/slider-captcha.ts` 的 `solveSliderIfVisible()` 读取背景和滑块图，调用 `python scripts/ocr-slider.py --stdin --json` 算出缺口并拖动；失败最多重试 3 次，结果不写进执行记录、`fail.md` 或截图
    - 注册环节的图形验证码（生产注册的「请输入图案的值」）：用 `scripts/ocr-register-captcha.py` 识别：截图验证码弹层存本机临时文件，运行 `python scripts/ocr-register-captcha.py --json <图片文件>` 取 `answer` 填入并点「提交」，最多重试 3 次；识别结果不写进执行记录、`fail.md` 或截图
    - 标「需人工输入 / 需人工处理」的步骤：停下请测试人员在浏览器窗口操作，完成后继续
