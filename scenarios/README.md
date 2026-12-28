@@ -199,7 +199,7 @@ python scripts/ocr-captcha.py --check         # 输出 [OK] ddddocr 就绪 即�
 - **团队机器也会自动登录。** 账号目录里有 `base.toml` 时，登录态按环境和后台账号存到账号目录的 `.sessions/` 共用；`check-admin-session`、`save-admin-session` 和场景里的 `loginAdmin` 在发现登录态失效时会自动用账号密码 + 本地 OCR 登录并保存，不再要求人工先更新。`save-admin-cookie` 仍可手动存 Cookie，校验时只检查、不自动登录。投注途中过期时，重新登录后用 `--check <轮次>` 补查。
 - OCR 失败且有可操作窗口才转人工。无头模式不等待。受管 Chrome 默认视为不可接管，即使传了 `--headed`。只有本次操作人确认窗口可交互时，才在本次命令环境中设置 `ADMIN_MANUAL_WINDOW=1`，不写进长期配置。这只确认人工输入条件，不改变 OCR 的优先级。生产禁止自动识别。
 - 登录过程看 `[后台登录]`、`[需要人工]` 和 `[阻塞]` 日志。依赖检查成功不能证明登录成功。涉及提交的任务按 [/qa 步骤 3](../skills/qa/SKILL.md) 先核对条件，避免提交后才发现无法查单。
-- [离线回归](./_lib/admin-login-selftest.spec.ts) 只使用本机模拟表单。设置 `ADMIN_OCR_OFFLINE_TEST=1` 时包含合成数字图片的真实 OCR 测试，与下面会登录的自检不同。
+- [离线回归](./_lib/admin-login-selftest.spec.ts) 只访问本机模拟表单。「预期阻塞」通过表示失败处理符合预期。设置 `ADMIN_OCR_OFFLINE_TEST=1` 后，才会运行 UAT、SIT 两组配置的合成图登录成功用例。用例核对子进程退出码、最终状态、模拟后台接受的一次提交、会话落盘及新进程复用。仅有启动日志、依赖检查或会话复用都不能证明首次登录成功。离线通过不代表真实后台已登录。
 - 验证码必须识别**页面上当前显示**的那张：`_lib/captcha.ts` 对 `<img>` 截图后识别，**不要**改成按图片地址重新请求（会让这张立即失效）
 - 单独识别一张图：`python scripts/ocr-captcha.py <图片文件>`，从标准输入读：`… | python scripts/ocr-captcha.py --stdin`
 - 换了环境或升级识别库后复核：`CAPTCHA_SELFTEST=1 python scripts/test-env.py run npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/captcha-selftest.spec.ts" --project=pc`（会真实登录一次）

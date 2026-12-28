@@ -1,10 +1,10 @@
 // 后台登录离线自测：页面与表单提交全部本机拦截，不连任何环境。
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { adminSession, loginAdmin, preflightAdminOcr } from './admin-login';
 
 const url = 'http://admin.mock.invalid/';
@@ -141,7 +141,7 @@ test('生产人工入口不可见时不进入人工等待', async ({ page }) => 
     .rejects.toThrow('没有已确认可接管');
 });
 
-test('团队机器登录态失效时自动 OCR 登录', async ({ page }, info) => {
+test('团队机器登录依赖缺失时预期阻塞，不转人工，不复用损坏会话', async ({ page }, info) => {
   process.env.ADMIN_SESSION_ONLY = '1';
   expect(() => preflightAdminOcr({ ...broken, manualFallback: false })).toThrow(/找不到 Python/);
   const asked: string[] = [];
@@ -156,6 +156,51 @@ test('团队机器登录态失效时自动 OCR 登录', async ({ page }, info) =
   process.env.TESTENV_PRODUCTION = 'true';
   expect(adminSession(file)).toEqual({});
 });
+
+// CLI 只连接本机模拟站点，各测试使用自己的临时账号目录。输出“开始”不代表子任务成功。
+function sessionCli(info: TestInfo, server: Server, envName: 'uat' | 'test' = 'uat', missingDependency = false) {
+  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts'), py = process.env.PYTHON ?? 'python';
+  mkdirSync(accounts, { recursive: true });
+  const conf = `[${envName}]\nadmin_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/"\n[${envName}.accounts.admin]\nusername = "mock_cli"\npassword = "mock"\n`;
+  for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
+  const saved = () => existsSync(path.join(accounts, '.sessions')) ? readdirSync(path.join(accounts, '.sessions')) : [];
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+    !k.startsWith('TESTENV_') && !k.startsWith('AI_TEST_') && !k.startsWith('ADMIN_') &&
+    !['CAIO_TEST_BROWSER_ENDPOINT', 'SCENARIO_JSON', 'SCENARIO_TRACE', 'SAVE_SESSION_MANUAL'].includes(k)));
+  const env = {
+    ...clean, ...(missingDependency ? { PYTHON: path.join(accounts, 'missing-python') } : {}),
+    AI_TEST_ENV: envName, AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1',
+    // 即使遗留了校验模式，普通预检也应与存 Cookie 的校验区分开。
+    SAVE_SESSION: 'check-cookie', SAVE_ADMIN_COOKIE_VERIFY: '1',
+  };
+  let iteration = 0;
+  async function run(cmd: 'save-admin-cookie' | 'check-admin-session', expected: 'success' | 'failure', input = '') {
+    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('run-' + ++iteration)], { cwd: root, env });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', data => { out += data; });
+    const code = await new Promise<number>((resolve, reject) => {
+      child.stderr.resume();
+      child.once('error', reject);
+      child.stdin.once('error', reject);
+      child.once('close', (status, signal) => {
+        if (status === null || signal) reject(new Error(`${cmd} 子进程异常结束：${signal ?? '无退出码'}`));
+        else resolve(status);
+      });
+      child.stdin.end(input);
+    });
+    const ok = expected === 'success';
+    expect(code, `${cmd} 退出码`).toBe(ok ? 0 : 1);
+    expect(/^\[OK\] 后台登录状态可用\s*$/m.test(out), `${cmd} 最终成功标记`).toBe(ok);
+    if (!ok) expect(out).toMatch(/^\[FAIL\] /m);
+    if (cmd === 'check-admin-session') {
+      expect(out).toContain('命令=check-admin-session 模式=登录预检');
+      expect(out).not.toContain('模式=仅校验会话');
+      expect(/^\[FAIL\] 后台登录状态不可用/m.test(out)).toBe(!ok);
+    }
+    return out;
+  }
+  return { run, saved };
+}
 
 test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，不提交登录表单', async ({}, info) => {
   test.setTimeout(120_000);
@@ -172,42 +217,27 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
     res.end(/JSESSIONID=good-1/.test(req.headers.cookie ?? '') ? '<p class="dl-title">后台</p>' : '<input id="loginName"><input id="password"><input id="code">');
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts'), py = process.env.PYTHON ?? 'python';
-  mkdirSync(accounts, { recursive: true });
-  const conf = `[uat]\nadmin_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/"\n[uat.accounts.admin]\nusername = "mock_cli"\npassword = "mock"\n`;
-  for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
-  const env = { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1' };
-  // 异步运行，服务器在本进程里，不能卡住
-  let iteration = 0;
-  const run = (cmd: string, input = '') => new Promise<string>(r => {
-    let out = '';
-    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('run-' + ++iteration)], { cwd: root, env });
-    for (const s of [child.stdout, child.stderr]) s.on('data', d => out += d);
-    child.on('close', () => r(out));
-    child.stdin.end(input);
-  });
-  const saved = () => existsSync(path.join(accounts, '.sessions')) ? readdirSync(path.join(accounts, '.sessions')) : [];
   try {
-    expect(await run('save-admin-cookie', '格式不对')).toContain('没有保存');
-    const stale = await run('save-admin-cookie', 'JSESSIONID=stale-9');
+    const { run, saved } = sessionCli(info, server);
+    expect(await run('save-admin-cookie', 'failure', '格式不对')).toContain('没有保存');
+    const stale = await run('save-admin-cookie', 'failure', 'JSESSIONID=stale-9');
     expect(stale).toContain('没有保存');
     expect(stale).toContain('模式=仅校验会话，未尝试登录');
     expect(stale).toContain('校验时显示登录页，未尝试登录');
     expect(stale).not.toContain('stale-9');
     expect(saved()).toEqual([]);
-    const ok = await run('save-admin-cookie', 'Cookie: lang=zh; JSESSIONID=good-1\n');
+    const ok = await run('save-admin-cookie', 'success', 'Cookie: lang=zh; JSESSIONID=good-1\n');
     expect(ok).toContain('[OK] 已保存');
     expect(ok).not.toContain('good-1');
     expect(saved()).toEqual([expect.stringMatching(/^admin-uat-[0-9a-f]{8}\.json$/)]);
-    expect(await run('save-admin-cookie', 'JSESSIONID=stale-9')).toContain('没有保存');
+    expect(await run('save-admin-cookie', 'failure', 'JSESSIONID=stale-9')).toContain('没有保存');
     for (const [state, why] of [['unavailable', 'HTTP 502'], ['loading', '会话状态未确认'], ['offline', '后台页面打开失败']]) {
-      const out = await run('save-admin-cookie', 'JSESSIONID=' + state);
+      const out = await run('save-admin-cookie', 'failure', 'JSESSIONID=' + state);
       expect(out).toContain(why);
       expect(out).toContain('没有保存');
       expect(out).not.toMatch(/已过期|mock-private-body|JSESSIONID=/);
     }
-    const restored = await run('check-admin-session');
+    const restored = await run('check-admin-session', 'success');
     expect(restored).toContain('模式=登录预检');
     expect(restored).toContain('复用有效登录态，未尝试登录');
     expect(restored).toContain('[OK] 后台登录状态可用');
@@ -218,35 +248,23 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
   }
 });
 
-test('无会话时 check-admin-session 走登录预检并尝试登录，不报未尝试登录', async ({}, info) => {
+test('无会话且依赖缺失：预期阻塞、零提交、不保存会话', async ({}, info) => {
   test.setTimeout(120_000);
+  let posts = 0;
   const server = createServer((req, res) => {
+    if (req.method === 'POST') posts++;
     res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end('<form><input id="loginName"><input id="password"><input id="code"><img alt="验证码" src="data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'80\' height=\'30\'/>"><button type="submit">登录</button></form>');
+    res.end('<form method="post"><input id="loginName"><input id="password"><input id="code"><img alt="验证码" src="data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'80\' height=\'30\'/>"><button type="submit">登录</button></form>');
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const root = path.resolve(__dirname, '../..'), accounts = info.outputPath('accounts-nosession'), py = process.env.PYTHON ?? 'python';
-  mkdirSync(accounts, { recursive: true });
-  const conf = `[uat]\nadmin_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/"\n[uat.accounts.admin]\nusername = "mock_cli"\npassword = "mock"\n`;
-  for (const n of ['base.toml', 'u1.toml']) writeFileSync(path.join(accounts, n), conf);
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
-  const env = { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1',
-    SAVE_SESSION: 'check-cookie' };
-  let iteration = 0;
-  const run = (cmd: string) => new Promise<string>(r => {
-    let out = '';
-    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('nosession-' + ++iteration)], { cwd: root, env });
-    for (const s of [child.stdout, child.stderr]) s.on('data', d => out += d);
-    child.on('close', () => r(out));
-  });
   try {
-    const out = await run('check-admin-session');
-    expect(out).toContain('命令=check-admin-session 模式=登录预检');
-    expect(out).toContain('模式=登录预检');
+    const { run, saved } = sessionCli(info, server, 'uat', true);
+    const out = await run('check-admin-session', 'failure');
     expect(out).toContain('没有已保存会话，开始账号密码登录');
-    expect(out).toMatch(/开始账号密码登录|已尝试账号密码登录/);
+    expect(out).toContain('OCR 自动登录未通过（找不到 Python）');
     expect(out).not.toContain('没有可读取的后台会话');
-    expect(out).not.toContain('模式=仅校验会话');
+    expect(posts).toBe(0);
+    expect(saved()).toEqual([]);
   } finally {
     server.closeAllConnections();
     server.close();
@@ -263,11 +281,52 @@ test.describe('本地合成图', () => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="112" height="44">
     <rect width="100%" height="100%" fill="white"/>
     <text font-family="Arial" font-size="34" x="12" y="34" letter-spacing="3">${sample}</text></svg>`;
-  const html = `<form method="post"><input id="loginName"><input id="password"><input id="code" name="code">
+  const html = `<form method="post"><input id="loginName" name="username"><input id="password" name="password"><input id="code" name="code">
     <img alt="验证码" src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}">
     <button type="submit">登录</button></form>`;
 
-  for (const name of ['uat', 'test']) {
+  for (const name of ['uat', 'test'] as const) {
+    test(name + ' 无会话时模拟后台只接受一次登录，新进程能复用已保存的会话', async ({}, info) => {
+      test.setTimeout(120_000);
+      let posts = 0, accepted = 0, reused = 0;
+      const server = createServer(async (req, res) => {
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        if (req.url !== '/') return res.writeHead(404).end();
+        if (req.method === 'POST') {
+          posts++;
+          let body = '';
+          req.setEncoding('utf8');
+          for await (const chunk of req) body += chunk;
+          const data = new URLSearchParams(body);
+          if (data.get('username') !== 'mock_cli' || data.get('password') !== 'mock' || data.get('code') !== sample)
+            return res.end('登录失败');
+          accepted++;
+          res.setHeader('Set-Cookie', 'offline_session=ok; Path=/; HttpOnly');
+        } else if (req.headers.cookie === 'offline_session=ok') {
+          reused++;
+        } else {
+          return res.end(html);
+        }
+        res.end('<p class="dl-title">后台</p>');
+      });
+      await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+      try {
+        const { run, saved } = sessionCli(info, server, name);
+        expect(saved()).toEqual([]);
+        const first = await run('check-admin-session', 'success');
+        expect(first).toContain('没有已保存会话，开始账号密码登录');
+        expect(first).toContain('登录态失效，已尝试账号密码登录');
+        expect({ posts, accepted, reused }).toEqual({ posts: 1, accepted: 1, reused: 0 });
+        expect(saved()).toEqual([expect.stringMatching(new RegExp(`^admin-${name}-[0-9a-f]{8}\\.json$`))]);
+        const second = await run('check-admin-session', 'success');
+        expect(second).toContain('复用有效登录态，未尝试登录');
+        expect({ posts, accepted, reused }).toEqual({ posts: 1, accepted: 1, reused: 1 });
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+
     test(name + ' 受管环境登录成功，调用真实 OCR 并只提交一次模拟表单', async ({ page }) => {
       process.env.TESTENV_NAME = name;
       process.env.ADMIN_MANUAL_CAPTCHA = '1';
