@@ -496,7 +496,7 @@ def cmd_save_admin_session(args: list[str]) -> int:
 
 def cmd_check_admin_session(args: list[str], only_check: bool = False) -> int:
     """检查后台登录态；默认失效时自动用 OCR 登录并保存，only_check 时只检查。"""
-    os.environ.update(SAVE_SESSION="check", ADMIN_CHECK_ONLY="1" if only_check else "0")
+    os.environ["SAVE_SESSION"] = "check-cookie" if only_check else "check"
     code = cmd_run(["npx", "playwright", "test", "--config", "scenarios/playwright.config.ts",
                     "scenarios/_tools/save-admin-session.spec.ts", "--project=pc", *args])
     print("[OK] 后台登录状态可用" if code == 0 else "[FAIL] 后台登录状态不可用，原因见上面的输出")

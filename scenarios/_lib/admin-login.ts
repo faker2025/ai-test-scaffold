@@ -110,6 +110,7 @@ export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: str
 
 /** 确认后台登录态可用；失效时自动用账号密码 + 本地 OCR 登录并保存状态（onlyCheck 时只检查） */
 export async function checkAdminSession(headless: boolean, opts: { onlyCheck?: boolean } = {}): Promise<void> {
+  console.log(`[后台登录] 检查登录态${opts.onlyCheck ? '（只检查）' : '，失效时自动 OCR 登录并保存'}`);
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
     const page = await browser.newPage(adminSession());
