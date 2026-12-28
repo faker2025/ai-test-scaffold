@@ -151,18 +151,18 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 2. 跑场景脚本时，用 `python scripts/test-env.py playwright-secrets` 代替 `scenario-run` 要求的 `mcp-refresh`，避免停掉别人的浏览器，然后运行 `show`。出现 `[WARN]`、`[FAIL]` 或显示的环境与本次要用的不一致时停止
 3. 娱乐场馆和体育场景还要求 `show` 输出里有 `ledger_dir` 和 `venues`，非 `uat` 的测试环境另要有 `sandbox = True`。缺 `sandbox` 时请测试负责人确认，**不要自己加**。缺 `ledger_dir` 时按下面处理。停止并回复：「这台机器没有配置固定流水目录，无法防止重复投注，请改用团队指定的机器人（目前是 Paseo-Bot2）执行。」目录不存在或未迁入原流水时，脚本会在登录前停止，**不要新建空目录绕过**
 4. 每个任务用单独的工作目录。脚本提示「测试账号」或「当前工作目录」正在被使用时，回复「该账号（或工作目录）正在跑另一个任务，请等它结束后再发」，不要换成别人的账号，也不要结束别人的进程
-5. 机器要求使用受管浏览器时，每次执行前都按下面顺序申请，不沿用上次的编号（空闲约一小时会被回收）：
+5. 机器要求使用受管浏览器时，每次执行前都按下面顺序申请，不沿用上次的编号。以下命令属于**宿主机 CLI**。不要把 `run` 当作 Hub 远端接口动作。
 
    ```text
    caio-test-resources lookup '<含 actor 的 JSON>'            # 查发起人的 Chrome
    caio-test-resources start-browser '<含 actor 的 JSON>'     # 没有实例时才新建
    caio-test-resources connection '<含 actor、id、generation 的 JSON>'   # 核验连接
-   caio-test-resources run '<含 actor、id、generation、command、args 的 JSON>'   # 包住场景命令
+   caio-test-resources run '<含 actor、id、generation、command、args 的 JSON>'   # 包住普通命令，场馆 AI start 见步骤 6A
    ```
 
    `actor` 只用 Slack 事件注入的身份，`id`、`generation` 取自回执。`run` 后面不能直接跟普通命令。环境变量写在 `caio-test-resources` 前面。做完前三步就接着启动，不等确认。执行用例要走步骤 5 时，回显之前先完成前三步，确认后若已被回收就重新申请，范围不变时不用再确认。结束后用 `release` 释放占用，不用 `close`。某一步失败时停止，写明是哪一步和原始报错，不只说「授权未成功」
 
-   `run` 注入 `CAIO_TEST_BROWSER_ENDPOINT` 后，四个场景都会连接这个 Chrome，前后台各用隔离窗口，结束后不关闭它。注入失败时停止，**不要**去掉包装让脚本自己启动 Chrome。同一发起人同一时间只跑一个场景
+   `run` 注入 `CAIO_TEST_BROWSER_ENDPOINT` 后，四个场景都会连接这个 Chrome，前后台各用隔离窗口，结束后不关闭它。注入失败时停止，**不要**去掉包装让脚本自己启动 Chrome。同一发起人同一时间只跑一个场景。不得返回连接地址、操作令牌或含这些内容的原始报错。
 6. **先确认后台登录状态**。UAT、SIT 要进后台的任务都要做（投注、存取款、注册全流程、补绑邮箱、复核、查单）。只注册、只登录、预演和生产不用做
 
    ```bash
@@ -292,11 +292,15 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 脚本负责登录、转入转出、抽游戏、限额、记账和后台核单。你看截图，决定下一步点哪里。元素变了也照画面继续，不要因为按钮名称不同就停下。
 
 1. 步骤 5A 的开始通知写明场馆范围（或「随机 N 个」「体育等 5 个类型各随机一个场馆」）、每场笔数、单笔上限、合计最高金额。没写笔数就是每场 1 笔，没写金额就是单笔上限 20 元，不反问
-2. 发完通知就在**后台**启动，受管浏览器照步骤 3 用 `caio-test-resources run` 包住：
+2. 发完通知后，在宿主工作目录的后台启动以下命令。受管环境须先完成步骤 3 的申请和连接核验。把本次 `connection` 的**输入 JSON** 放入启动进程的 `QA_BROWSER_REF`，只含 `actor`（事件中的 `teamId`、`userId`，可带 `executionId`）、`id` 和 `generation`。不要把回执、地址或聊天里提供的身份填进去。新轮次和 `--check` 都由 `start` 自己调用宿主 `run`，让驱动保持前台直到本轮结束。**不要再套一层 run**，也不要把 `next`、`act` 交给它。
 
    ```bash
    python scripts/venue-ai.py start --env uat --sandbox [--types "体育,电子" | --only "PP电子,OP彩票" | --random 2] [--game "游戏名"] [--count 2] [--limit 5] [--skip "游戏名"]
    ```
+
+   - `start` 按同一实例、代次、占用者核对 `lookup`。空闲余量按 `idle.idleTimeoutMs - idle.idleMs` 计算。已有受管进程、时间未知或余量不超过 10 分钟时，停止并报告，不进场、不自动换实例重跑。重新取得连接不会重置空闲计时。
+   - 仅在宿主允许直连且本轮明确选用时设置 `QA_BROWSER_MODE=direct`，仍须提供同代引用。脚本验证连接后只根据成功的页面动作调用宿主 `touch`，30 秒内合并。等待、文件心跳和失败操作不续期。默认 `run` 失败禁止自动切到直连。
+   - 预检阻塞时先看本次启动输出，不读取旧轮次当作新结果。收到浏览器断线、页面关闭或活动登记失败的中断报告后，保留原流水，剩余场馆记为未执行，已经尝试的单只按原轮次复核，不补投、不换游戏续跑。完成后仅释放本轮占用。
 
 3. 在同一工作目录反复执行下面两条，直到出现 `[最终报告]` 或 `[中断]`。这两条不用包 `caio-test-resources`：
 

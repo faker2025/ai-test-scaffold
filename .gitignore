@@ -4,6 +4,7 @@ Thumbs.db
 .env.*
 !.env.example
 test-env.toml
+__pycache__/
 
 # Playwright MCP 登录态与输出（含 Cookie，禁止入库）
 .playwright-mcp/

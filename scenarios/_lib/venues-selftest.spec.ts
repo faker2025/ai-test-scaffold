@@ -797,9 +797,13 @@ test('汇总查单才出现价差时可凭证据单独核实已受理单，不�
 
 test('公告、支付密码、微软令牌、只读开关及钱包基线', async ({ page }) => checkWallet(page));
 test('查单立即执行，各场馆轮流每分钟复查，命中即停，最多到末笔后 30 分钟', async () => checkVerify());
-test('体育、电竞仅赛前单项，受理、盘口变化和重复保护', async ({ page }) => checkSports(page));
+test.describe('移动端触摸面板', () => {
+  // 触屏电脑的 Chrome 可能报告非零触点，Playwright 仍要求在创建上下文时明确启用 tap。
+  test.use({ hasTouch: true });
+  test('体育、电竞仅赛前单项，受理、盘口变化和重复保护', async ({ page }) => checkSports(page));
+  test('EB 体育模拟早盘面板按金额预检后单次滑动并核对回执', async ({ page }) => checkEbSlidingPanel(page));
+});
 test('EB 体育按控件识别点击或向右滑动，未知、遮挡、混合控件零提交', async ({ page }) => checkEbSubmission(page));
-test('EB 体育模拟早盘面板按金额预检后单次滑动并核对回执', async ({ page }) => checkEbSlidingPanel(page));
 test('真人选桌区分筛选弹层和大厅，核对 F08 及换局保护', async ({ page }) => checkLiveSelection(page));
 test('定位检查仅允许四场馆，不能调用提交路径', async ({ page }, info) => {
   const p = plan({ SCENARIO_VENUE_PREPARE: '1', SCENARIO_VENUE_ONLY: 'OP体育,OP电竞,EB体育,EB真人', SCENARIO_VENUE_EB_REVIEWED: '1' });

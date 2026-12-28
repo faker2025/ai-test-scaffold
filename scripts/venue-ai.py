@@ -1,20 +1,64 @@
 """娱乐场馆 AI 随机试玩。start 在后台运行浏览器，next 看当前画面，act 执行一步。"""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import time
 import uuid
+
+if __name__ == "__main__" and not __package__:
+    import managed_browser
+else:
+    from scripts import managed_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 TYPES = "体育,电竞,彩票,真人,电子"
 SPEC = "scenarios/娱乐场馆游戏投注与资金对账/ai.spec.ts"
 BRIDGE = ROOT / ".playwright-mcp/venue-ai"
 SHANGHAI = timezone(timedelta(hours=8))
+
+
+@contextmanager
+def driver_lock():
+    """从启动预检到宿主退出都占用同一目录，避免还没出第一帧就被另一个 start 顶掉。"""
+    BRIDGE.mkdir(parents=True, exist_ok=True)
+    with (BRIDGE / "driver.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise managed_browser.Unavailable("这个工作目录已有运行中的场馆任务，请先检查原轮次") from None
+        yield  # 关闭文件句柄时释放系统锁，锁文件留给后续轮次使用
+
+
+def active_bridge():
+    """每轮独立目录，不清除旧记录。兼容升级前尚未结束的轮次。"""
+    try:
+        name = (BRIDGE / "current").read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return BRIDGE
+    if len(name) != 32 or any(c not in "0123456789abcdef" for c in name):
+        raise ValueError("场馆交互目录索引损坏，请先核对原轮次")
+    return BRIDGE / name
+
+
+def start_bridge():
+    BRIDGE.mkdir(parents=True, exist_ok=True)
+    name = uuid.uuid4().hex
+    directory = BRIDGE / name
+    directory.mkdir()
+    temp = BRIDGE / (name + ".tmp")
+    temp.write_text(name, encoding="ascii")
+    temp.replace(BRIDGE / "current")
+    return directory
 
 
 def read_state(bridge):
@@ -29,6 +73,8 @@ def wait_next(bridge, after, patience=100, stale=60):
     end = time.time() + patience
     while True:
         state = read_state(bridge)
+        if (bridge / "stopped").exists() and (not state or state["kind"] != "done"):
+            return "[中断] 场馆驱动已退出，未收到完整报告。请检查 start 输出，只核对原轮次，不补投", True
         if state and (state["turn"] > after or state["kind"] == "done"):
             (bridge / "seen").write_text(str(state["turn"]), encoding="utf-8")
             tail = {"turn": "\n\n[轮到你] 看截图后运行 act",
@@ -53,6 +99,8 @@ def seen(bridge):
 
 
 def act(bridge, text):
+    if (bridge / "stopped").exists():
+        raise ValueError("这个场馆驱动已退出，请先查看原轮次结果")
     action = json.loads(text)
     state = read_state(bridge)
     if not isinstance(action, dict) or "do" not in action:
@@ -80,14 +128,21 @@ def start(args, parser):
         parser.error("--game 要和 --only 一起用，并且只写一个场馆")
     if os.getenv("SCENARIO_TRACE", "") not in ("", "0") or os.getenv("SCENARIO_DRY_RUN", "") not in ("", "0"):
         parser.error("不支持预演或 trace")
-    state = read_state(BRIDGE)
-    alive = BRIDGE / "alive"
-    if state and state["kind"] != "done" and alive.exists() and time.time() - alive.stat().st_mtime < 60:
+    with driver_lock():
+        return run_one(args, parser, types)
+
+
+def run_one(args, parser, types):
+    previous = active_bridge()
+    state = read_state(previous)
+    alive = previous / "alive"
+    if (not state or state["kind"] != "done") and alive.exists() and time.time() - alive.stat().st_mtime < 60:
         parser.error("这个工作目录还有一轮在跑，请先用 next 跑完")
-    shutil.rmtree(BRIDGE, ignore_errors=True)  # 避免 next 读到上一轮的报告
     run = args.check or datetime.now(SHANGHAI).strftime("%Y%m%d-%H%M%S")
     child = {k: v for k, v in os.environ.items()
              if k.upper() != "AI_TEST_PRODUCTION" and not k.upper().startswith(("TESTENV_", "SCENARIO_VENUE_", "SCENARIO_SPORTS_"))}
+    ref = managed_browser.prepare(child)
+    bridge = start_bridge()
     child.update({
         "AI_TEST_ENV": args.env, "SCENARIO_TRACE": "0", "PYTHONUTF8": "1",
         "SCENARIO_VENUE_AI": "check" if args.check else "new", "SCENARIO_VENUE_RUN": run,
@@ -95,7 +150,7 @@ def start(args, parser):
         "SCENARIO_VENUE_TYPES": types, "SCENARIO_VENUE_GAME": args.game or "",
         "SCENARIO_VENUE_SKIP": args.skip or "", "SCENARIO_VENUE_COUNT": str(args.count),
         "SCENARIO_VENUE_LIMIT": str(args.limit), "SCENARIO_VENUE_SANDBOX": "1" if args.sandbox else "0",
-        "SCENARIO_VENUE_BRIDGE": str(BRIDGE),
+        "SCENARIO_VENUE_BRIDGE": str(bridge),
     })
     if args.production:
         child["AI_TEST_PRODUCTION"] = args.env
@@ -105,7 +160,11 @@ def start(args, parser):
            "--output", ".playwright-mcp/venue-results/" + uuid.uuid4().hex]
     if not args.headless:
         cmd.append("--headed")
-    return subprocess.run(cmd, env=child, cwd=ROOT).returncode
+    try:
+        return managed_browser.launch(ref, cmd, child, ROOT)
+    finally:
+        if bridge.is_dir():
+            (bridge / "stopped").touch()
 
 
 def main():
@@ -131,18 +190,23 @@ def main():
     step = sub.add_parser("act", help="执行一步并等下一步")
     step.add_argument("action", nargs="?", help='JSON，如 {"do":"tap","x":100,"y":200}。不写则从标准输入读取')
     args = parser.parse_args()
-    if args.command == "start":
-        return start(args, parser)
-    turn = seen(BRIDGE)
+    try:
+        if args.command == "start":
+            return start(args, parser)
+        bridge = active_bridge()
+    except (managed_browser.Unavailable, ValueError) as e:
+        print("[阻塞] " + str(e))
+        return 2
+    turn = seen(bridge)
     if args.command == "act":
         try:
-            turn = act(BRIDGE, args.action or sys.stdin.read())
+            turn = act(bridge, args.action or sys.stdin.read())
         except ValueError as error:
             print(f"[没有执行] {error}")
             return 2
-    elif (state := read_state(BRIDGE)) and state["kind"] == "turn" and not (BRIDGE / f"answer-{state['turn']}.json").exists():
+    elif (state := read_state(bridge)) and state["kind"] == "turn" and not (bridge / f"answer-{state['turn']}.json").exists():
         turn = state["turn"] - 1  # 还没回答的一步可以重看
-    text, _ = wait_next(BRIDGE, turn)
+    text, _ = wait_next(bridge, turn)
     print(text)
     return 0
 

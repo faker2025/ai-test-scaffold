@@ -1,8 +1,9 @@
 // AI 随机试玩入口，由 scripts/venue-ai.py 启动。不带参数时跳过，不影响回归脚本。
 import { test, type Browser } from '@playwright/test';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openBrowser } from '../_lib/browser';
+import { connectionProblem, watchBrowser } from '../_lib/managed-browser';
 import { adminSession, checkAdminSession, loginAdmin, preflightAdminOcr } from '../_lib/admin-login';
 import { lockRun } from '../_lib/run-lock';
 import { envLabel, scaffoldVersion } from '../_lib/final-report';
@@ -13,6 +14,7 @@ import { Evidence, LoginFailed, safeReason } from './evidence';
 import { kinds, venues, type Venue } from './model';
 import { ledgerRoot, localDay, localTime, requireSafe, requireTestEnv, type Plan } from './run';
 import { preflight } from './session';
+import { checkConnection, createVenueLedger, currentError, interruption, interruptionText, loadHome, readVenueLedger, reviewClock, visitVenues, type Job } from './venue-sequence';
 import { pollVenues } from './verify';
 import { baseline, betHistory, loginMember, openCard, openVenue, recoverAll } from './wallet';
 
@@ -25,8 +27,6 @@ const list = (name: string): string[] => (process.env[name] ?? '').split(',').ma
 
 const real = process.env.TESTENV_PRODUCTION === 'true';
 
-// wallet 是钱包页上用来确认余额已加载的场馆名，按类型随机时场馆还没定，借用配置里的第一个
-type Job = { kind?: string; venue: string; wallet: Venue };
 function chooseJobs(): Job[] {
   const open = env('TESTENV_VENUES').split(',').map(s => s.trim())
     .filter((v): v is Venue => venues.includes(v as Venue) && !(v === '双赢棋牌' && env('TESTENV_NAME') === 'uat'));
@@ -64,6 +64,9 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
   const started = localTime();
   const checks = new Map<Visit, Check | string>();
   let release: (() => void) | undefined, mobile: Browser | undefined, pc: Browser | undefined;
+  let guard: ReturnType<typeof watchBrowser> | undefined;
+  let journal: ReturnType<typeof createVenueLedger> | undefined;
+  let names: string[] = [];
   let ok = false, front = '';
   const note = (text: string) => { notes.push(text); evidence.log('AI 试玩', 'WARN', text); };
   try {
@@ -84,97 +87,115 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
     const ledger = path.join(root, run + '.jsonl');
     const cardFile = path.join(root, 'venues-' + env('TESTENV_NAME') + '.json');
     const cards = (): Record<string, { kind: string; img?: string }> => existsSync(cardFile) ? JSON.parse(readFileSync(cardFile, 'utf8')) : {};
-    const save = (entry: object) => appendFileSync(ledger, JSON.stringify(entry) + '\n', { flush: true });
-
     if (mode === 'check') {
-      for (const line of readFileSync(ledger, 'utf8').split('\n').filter(Boolean)) {
-        const entry: { count?: number; visit?: Visit; venue?: string; bet?: Bet } = JSON.parse(line);
-        count = entry.count ?? count;
-        if (entry.visit) visits.push({ ...entry.visit, bets: [] });
-        const last = visits.at(-1);
-        if (entry.venue && last) last.venue = entry.venue;
-        if (entry.bet && last) {
-          last.bets.push(entry.bet);
-          last.picks = [entry.bet.game];
-          last.to = Math.max(last.to, entry.bet.at);
-        }
+      const saved = readVenueLedger(ledger, run);
+      count = saved.count ?? count;
+      visits.push(...saved.visits);
+      for (const message of saved.notes) {
+        notes.push(message);
+        evidence.log('原轮次中断', 'BLOCKED', message);
       }
       if (!checkAdmin) for (const v of visits) checks.set(v, '生产不查后台，请按下面的时间和金额到注单记录里核对');
     } else {
       const chosen = chooseJobs();
-      const names = chosen.map(j => j.venue || j.kind + '（随机场馆）');
+      names = chosen.map(j => j.venue || j.kind + '（随机场馆）');
       const game = process.env.SCENARIO_VENUE_GAME || undefined;
       requireSafe(!game || chosen.length === 1 && chosen[0].venue, '指定游戏时要同时指定一个场馆');
       if (!real) preflightAdminOcr({ manualFallback: !headless });
       await checkAdminSession(headless);
       mkdirSync(root, { recursive: true });
-      writeFileSync(ledger, JSON.stringify({ count }) + '\n', { flag: 'wx' });
+      journal = createVenueLedger(ledger, count);
+      const { save } = journal;
       evidence.log('AI 试玩', '观察', '本轮范围：' + names.join('、') + (game ? '「' + game + '」' : '') + '，每场 ' + count + ' 笔，单笔不超过 ' + limit + ' 元');
       mobile = await openBrowser({ channel: 'chrome', headless });
       const h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
         isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
+      const live = watchBrowser(mobile, h5);
+      guard = live;
+      bridge.setGuard(() => live.check());
+      live.check();
       await loginMember(h5);
-      const recover = async (venue: Venue) => recoverAll(h5, venue).catch(e => {
-        evidence.log(venue, 'WARN', '回收余额：' + safeReason(e));
-        return false;
-      });
+      await live.activity();
+      const recover = async (venue: Venue) => {
+        live.check();
+        try {
+          const returned = await recoverAll(h5, venue);
+          await live.activity();
+          return returned;
+        } catch (e) {
+          checkConnection(live, e);
+          evidence.log(venue, 'WARN', '回收余额：' + safeReason(e));
+          return false;
+        }
+      };
       if (!await recover(chosen[0].wallet)) note('开始前没确认全部余额已收回');
       await bridge.say('note', '[场馆进展] 已登录，共测 ' + names.length + ' 个场馆：' + names.join('、') + '。先测 ' + names[0]);
-      for (const { kind, venue, wallet } of chosen) {
-        const name = venue || kind!;
-        const from = Date.now();
-        const bets: Bet[] = [];
-        save({ visit: { kind, venue, from, to: from, picks: [] } });
-        // 开关没读到不拦，进场后 AI 能从画面看出有没有余额
-        await baseline(h5, wallet, async () => {}, true).catch(e => evidence.log(name, 'WARN', '自动转账开关：' + safeReason(e)));
-        await h5.goto(env('TESTENV_H5_URL'), { waitUntil: 'domcontentloaded' }).catch(() => {});
-        const visit = await playVenue(h5, venue, {
-          bridge, count, limit, real, kind, game, skip: list('SCENARIO_VENUE_SKIP'),
-          chose: picked => save({ venue: picked }),
-          opener: picked => {
-            const known = registered({ kind, venue: picked });
-            const type = kind ?? kinds.find(k => picked.endsWith(k));
-            return known ? () => openVenue(h5, known) : type && (() => openCard(h5, type, picked, cards()[picked]?.img));
-          },
-          // 投出第一笔说明场馆进对了，记下入口，下次由脚本打开
-          learned: (picked, kind, img) => {
-            if (!img || registered({ kind, venue: picked })) return;
-            writeFileSync(cardFile, JSON.stringify({ ...cards(), [picked]: { kind, img } }, null, 2));
-            evidence.log(name, '观察', '已登记「' + picked + '」的入口，下次由脚本打开');
-          },
-          shot: async label => {
-            await evidence.shot(h5, kind ?? wallet)(label);
-            return info.outputPath(evidence.pictures.at(-1)!);
-          },
-          record: bet => { save({ bet }); bets.push(bet); },
-          log: text => evidence.log(name, '观察', text),
-        }).catch((e): Visit => ({ kind, venue: bets[0]?.venue ?? venue, from, to: Date.now(), bets, picks: bets.map(b => b.game), problem: '脚本出错：' + safeReason(e) }));
-        visits.push(visit);
-        if (visit.problem) evidence.log(visitName(visit), 'WARN', visit.problem);
-        visit.returned = await recover(wallet);
-        if (visit.silent) {
-          const rest = chosen.slice(visits.length);
-          if (rest.length) note('因 AI 没有回应，没测：' + rest.map(j => j.venue || j.kind).join('、'));
-          break;
-        }
-        // 最后一个场馆由下面的 [前台完成] 一起报
-        if (visits.length < chosen.length) await bridge.say('note', venueProgress(visit, count, visits.length, names));
-      }
+      await visitVenues(chosen, visits, live, {
+        recover,
+        progress: visit => bridge.say('note', venueProgress(visit, count, visits.length, names)),
+        play: async ({ kind, venue, wallet }, draft) => {
+          const name = venue || kind!;
+          save({ visit: { kind, venue, from: draft.from, to: draft.from, picks: [] } });
+          // 开关没读到不拦，进场后 AI 能从画面看出有没有余额
+          await baseline(h5, wallet, async () => {}, true).catch(e => {
+            checkConnection(live, e);
+            evidence.log(name, 'WARN', '自动转账开关：' + safeReason(e));
+          });
+          const problem = await loadHome(live, () => h5.goto(env('TESTENV_H5_URL'), { waitUntil: 'domcontentloaded' }));
+          if (problem) {
+            evidence.log(name, 'WARN', problem);
+            return { ...draft, to: Date.now(), problem };
+          }
+          live.check();
+          const visit = await playVenue(h5, venue, {
+            bridge, guard: live, count, limit, real, kind, game, skip: list('SCENARIO_VENUE_SKIP'),
+            chose: picked => { save({ venue: picked }); draft.venue = picked; },
+            opener: picked => {
+              const known = registered({ kind, venue: picked });
+              const type = kind ?? kinds.find(k => picked.endsWith(k));
+              return known ? () => openVenue(h5, known) : type && (() => openCard(h5, type, picked, cards()[picked]?.img));
+            },
+            // 投出第一笔说明场馆进对了，记下入口，下次由脚本打开
+            learned: (picked, kind, img) => {
+              if (!img || registered({ kind, venue: picked })) return;
+              writeFileSync(cardFile, JSON.stringify({ ...cards(), [picked]: { kind, img } }, null, 2));
+              evidence.log(name, '观察', '已登记「' + picked + '」的入口，下次由脚本打开');
+            },
+            shot: async label => {
+              await evidence.shot(h5, kind ?? wallet)(label);
+              return info.outputPath(evidence.pictures.at(-1)!);
+            },
+            record: bet => { save({ bet }); draft.bets.push(bet); draft.picks.push(bet.game); },
+            log: text => evidence.log(name, '观察', text),
+          }).catch((e): Visit => {
+            checkConnection(live, e);
+            return { ...draft, to: Date.now(), problem: '脚本出错：' + safeReason(e) };
+          });
+          if (visit.problem) evidence.log(visitName(visit), 'WARN', visit.problem);
+          return visit;
+        },
+      });
+      if (visits.length < chosen.length) note('因 AI 没有回应，没测：' + names.slice(visits.length).join('、'));
       // OP、EB 体育在平台「注单」页有单号，再认一遍，没看到成功提示的也能找回来。其他类型在平台只有已结算的汇总，没有单号
       for (const visit of visits.filter(v => /^(?:OP|EB)体育$/.test(registered(v) ?? '') && v.bets.length)) {
         try {
+          live.check();
           const read = await betHistory(h5, registered(visit)!.startsWith('EB') ? 'EB' : 'OP');
           let ids = new Map<Bet, string>(), extra: Visit['extra'];
           for (const end = Date.now() + 15_000; ids.size < visit.bets.length && Date.now() < end; await h5.waitForTimeout(1000)) {
+            live.check();
             ({ ids, extra } = matchBets(visit, sportOrders(await read(), localDay().slice(0, 4))));
+            await live.activity();
           }
           visit.extra = extra;
           for (const bet of visit.bets) if (ids.has(bet)) Object.assign(bet, { placed: true, order: ids.get(bet) });
           evidence.log(visitName(visit), ids.size < visit.bets.length ? 'WARN' : 'PASS', '「注单」页看到 ' + ids.size + '/' + visit.bets.length + ' 笔的注单号：' + [...ids.values()].join('、'));
         } catch (e) {
+          checkConnection(live, e);
           evidence.log(visitName(visit), 'WARN', '「注单」页没打开：' + safeReason(e));
         }
       }
+      live.check();
       // 前台一笔都没确认投出去，就不登录后台空等
       const sent = visits.some(toCheck);
       if (!sent) for (const v of visits) checks.set(v, v.bets.length ? '前台没看到注单号，没有查后台' : '没有投注');
@@ -182,20 +203,28 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       const byRecord = !checkAdmin;
       if (byRecord) for (const v of visits) checks.set(v, frontCheck(v));
       checkAdmin &&= sent;
-      front = '[前台完成] ' + visits.map(v => visitName(v) + ' 投注 ' + v.bets.length + '/' + count + ' 笔' +
+      front = '[前台完成] ' + visits.map(v => visitName(v) + ' 尝试投注 ' + v.bets.length + '/' + count + ' 笔' +
         (v.problem ? '，问题：' + v.problem : '')).join('；') + (checkAdmin ? '。正在查后台，每分钟一次，查到多少先报多少，最多 ' + wait + ' 分钟' : byRecord ? '。已按前台注单记录核对，不查后台' : '。没有已确认投出去的注单，不查后台，直接出报告');
       await bridge.say('note', front);
     }
 
     if (checkAdmin) try {
+      guard?.check();
       pc = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
       const admin = await pc.newPage({ ...adminSession(), viewport: { width: 1560, height: 970 }, timezoneId: 'Asia/Shanghai' });
+      guard?.dispose();
+      const live = watchBrowser(pc, admin);
+      guard = live;
+      bridge.setGuard(() => live.check());
+      live.check();
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualCaptcha: real || undefined, manualFallback: !headless,
         // 带上前台结果，避免上一条还没被读走就被盖掉
         manualWaitMs: 15 * 60_000, onManual: text => bridge.say('note', [front, text].filter(Boolean).join('\n')) });
+      await live.activity();
       const deadline = Date.now() + wait * 60_000;
       let told = '';
       await pollVenues(visits, async visit => {
+        live.check();
         const venue = registered(visit);
         if (mode !== 'check' && visit.bets.length && !toCheck(visit)) {
           checks.set(visit, '前台没看到注单号，没有查后台');
@@ -211,6 +240,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           let frame = 0; // 每次查询都从 1 编号，同名截图只留最后一次的结果
           const { headers, cells } = await readOrderTable(admin, venue, member, days,
             masks => evidence.shot(admin, venue, true)('cp-6-1-query-' + (++frame), masks));
+          await live.activity();
           const check = matchBets(visit, validatedOrders(venue, member, days, headers, cells).records);
           checks.set(visit, check);
           // 查到一笔报一笔，没变化不重复报
@@ -221,17 +251,30 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
           }
           return mode !== 'check' && check.missing.some(b => b.placed !== false) && Date.now() < deadline ? 'retry' : 'done';
         } catch (e) {
+          checkConnection(live, e);
           checks.set(visit, safeReason(e));
           return 'done';
         }
-      });
+      }, reviewClock(live));
+      live.check();
     } catch (e) {
+      checkConnection(guard, e);
       note('后台没有核对：' + safeReason(e));
     }
   } catch (e) {
     if (e instanceof LoginFailed && e.shot) evidence.pictures.push(e.shot);
-    note('中途停止：' + safeReason(e));
+    const reason = connectionProblem(currentError(guard, e));
+    if (reason) {
+      const stop = interruption(reason, names, visits);
+      const message = interruptionText(stop, run);
+      try { journal?.save({ interruption: stop }); }
+      catch { note('中断状态写入失败，原流水可能不完整，必须人工核对，不可按查单结果验收'); }
+      notes.push(message);
+      evidence.log('AI 试玩', 'BLOCKED', message);
+    } else note('中途停止：' + safeReason(e));
   } finally {
+    journal?.close();
+    guard?.dispose();
     await mobile?.close().catch(() => {});
     await pc?.close().catch(() => {});
     release?.();
