@@ -1,5 +1,5 @@
 """两个回归入口的离线检查。拦截子进程，不运行环境工具和浏览器。"""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
@@ -51,10 +51,14 @@ class ReplayCliTest(unittest.TestCase):
 
         def invoke(*args, env=None):
             with (patch("os.environ", env or {}), patch.object(sys, "argv", [script, "start", *args]),
-                  patch("subprocess.run") as launch, patch("shutil.rmtree"),
+                  patch("subprocess.run") as launch,
                   redirect_stdout(StringIO()), redirect_stderr(StringIO())):
                 launch.return_value.returncode = 0
-                runpy.run_path(script)["main"]()
+                main = runpy.run_path(script)["main"]
+                bridge = SCRIPTS / "tests" / "mock-bridge"
+                with patch.dict(main.__globals__, {"active_bridge": lambda: bridge, "start_bridge": lambda: bridge,
+                                                   "driver_lock": nullcontext}):
+                    main()
                 return launch.call_args.kwargs["env"]
 
         child = invoke("--sandbox", "--random", "2", env={"TESTENV_NAME": "old", "SCENARIO_VENUE_ONLY": "OP体育"})

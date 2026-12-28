@@ -1,8 +1,10 @@
 // AI 随机试玩的离线自检：用假页面和假 AI，不访问环境。
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { watchBrowser } from './managed-browser';
 import { betHistory, clickCard } from '../娱乐场馆游戏投注与资金对账/wallet';
-import { privateText } from '../娱乐场馆游戏投注与资金对账/evidence';
+import { privateText, safeReason } from '../娱乐场馆游戏投注与资金对账/evidence';
 import { finalReport, frontCheck, frontOrders, matchBets, orderProgress, playVenue, sportOrders, toCheck, venueProgress, visibleItems, Bridge, type Action, type Bet, type Visit } from '../娱乐场馆游戏投注与资金对账/ai';
 
 test.use({ offline: true, viewport: { width: 393, height: 659 }, deviceScaleFactor: 1, isMobile: false });
@@ -477,7 +479,7 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
   expect(progress).toMatch(/✅ 已查到 OP体育「丙」10 元，.+，注单号 3/);
   expect(finalReport('t', 1, [{ ...other, bets: [{ ...other.bets[0], order: 'F9' }] }], new Map(), []).text).toContain('注单号 F9');
   expect(progress).toMatch(/⏳ 没查到 PP电子「乙」4 元[\s\S]*当天该场馆共 1 笔/);
-  expect(venueProgress({ ...visit, returned: false }, 2, 1, ['PP电子', 'OP彩票'])).toMatch(/^\[场馆进展\] 1\/2 PP电子：「乙」4 元、「乙」4 元，投注 2\/2 笔，余额未确认收回。接着测 OP彩票$/);
+  expect(venueProgress({ ...visit, returned: false }, 2, 1, ['PP电子', 'OP彩票'])).toMatch(/^\[场馆进展\] 1\/2 PP电子：「乙」4 元、「乙」4 元，尝试投注 2\/2 笔，余额未确认收回。接着测 OP彩票$/);
   expect(venueProgress({ ...visit, bets: [], problem: '维护' }, 1, 1, ['PP电子', 'OP彩票'])).toContain('PP电子：投注 0/1 笔，问题：维护。接着测');
   expect(orderProgress([visit], new Map([[visit, good]]))).toBe(''); // 都查到了，直接出最终报告
   expect(finalReport('t', 1, [], new Map(), ['中途停止：登录失败']).text).toMatch(/未完成[\s\S]*登录失败/);
@@ -488,7 +490,7 @@ test('后台按金额和时间认单，漏单和多出的注单都要报', () =>
 test('命令行和脚本能一问一答，最后拿到报告', async ({}, info) => {
   const dir = info.outputPath('bridge');
   const py = (code: string) => execFileSync('python', ['-c', `import runpy,sys;from pathlib import Path
-sys.stdout.reconfigure(encoding='utf-8');m=runpy.run_path('scripts/venue-ai.py');d=Path(sys.argv[1]);${code}`, dir], { encoding: 'utf8' });
+sys.stdout.reconfigure(encoding='utf-8');m=runpy.run_path('scripts/venue-ai.py');d=Path(sys.argv[1]);${code}`, dir], { encoding: 'utf8', stdio: 'pipe' });
   const bridge = new Bridge(dir);
   try {
     const asked = bridge.ask('第一步');
@@ -502,5 +504,110 @@ sys.stdout.reconfigure(encoding='utf-8');m=runpy.run_path('scripts/venue-ai.py')
     expect(py(`print(m['wait_next'](d,1))`)).toMatch(/最终报告.*True/s);
   } finally { bridge.close(); }
   // 脚本中断后不会一直等
-  expect(py(`import os;(d/'state.json').unlink();os.utime(d/'alive',(1,1));print(m['wait_next'](d,1))`)).toMatch(/中断.*True/s);
+  expect(py(`import os;d=d/'stale';d.mkdir();(d/'alive').touch();os.utime(d/'alive',(1,1));print(m['wait_next'](d,1))`)).toMatch(/中断.*True/s);
+});
+
+test('交互等待断线后不执行迟到动作，保留原轮次并写出最终报告', async ({}, info) => {
+  const dir = info.outputPath('guard');
+  const bridge = new Bridge(dir, 2000);
+  let connected = true;
+  bridge.setGuard(() => { if (!connected) throw Error('Browser disconnected'); });
+  try {
+    const request = bridge.ask('模拟页面');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    connected = false;
+    writeFileSync(info.outputPath('guard', 'answer-1.json'), JSON.stringify({ do: 'tap', x: 20, y: 20 }));
+    await expect(request).rejects.toThrow('Browser disconnected');
+    await bridge.say('done', '[最终报告] BLOCKED');
+    expect(() => new Bridge(dir)).toThrow(/EEXIST/);
+    expect(JSON.parse(readFileSync(info.outputPath('guard', 'state.json'), 'utf8'))).toMatchObject({ kind: 'done', text: '[最终报告] BLOCKED' });
+  } finally { bridge.close(); }
+});
+
+test('连接、页面故障和业务不符分别报告，禁止回显连接参数', () => {
+  const address = 'wss://example.invalid/internal?token=sensitive';
+  for (const [message, expected] of [
+    ['Browser disconnected', '浏览器连接已断开'],
+    ['page.screenshot: Target page, context or browser has been closed', '页面或浏览器已关闭'],
+    ['Page closed', '页面已关闭'], ['Page crashed', '页面已崩溃'],
+    ['page.goto: net::ERR_CONNECTION_REFUSED', '页面加载失败，网络请求异常'],
+    ['page.goto: Timeout 30000ms exceeded', '页面加载超时'],
+    ['page.screenshot: Timeout 8500ms exceeded', '页面截图超时'],
+  ]) expect(safeReason(new Error(message + ' ' + address))).toBe(expected);
+  expect(safeReason(new Error('场馆加载异常 ' + address))).not.toContain('sensitive');
+  expect(safeReason(new Error('投注金额不符'))).toBe('投注金额不符');
+});
+
+test('截图或打开入口时断线不切换为文字操作；普通截图失败不登记活动', async ({ page }) => {
+  let touches = 0;
+  const guard = { check() {}, async activity() { touches++; } };
+  const bridge = ai([undefined]);
+  const params = { bridge, count: 1, limit: 10, skip: [], settle: 0, log() {}, record() {}, guard };
+  const lost = async (): Promise<never> => { throw Error('Browser disconnected'); };
+  await expect(playVenue(page, 'PP电子', { ...params, shot: lost })).rejects.toThrow('Browser disconnected');
+  await expect(playVenue(page, 'PP电子', { ...params, shot: async () => 'x', opener: () => lost })).rejects.toThrow('Browser disconnected');
+  expect(bridge.asked).toHaveLength(0);
+  await playVenue(page, 'PP电子', { ...params, shot: async () => { throw Error('page.screenshot: Timeout'); } });
+  expect(bridge.asked).toHaveLength(1);
+  expect(touches).toBe(0);
+});
+
+test('屏幕操作触发活动登记，AI 等待不触发；断线后即使收到动作也不再点击', async ({ page }) => {
+  await page.setContent('<button onclick="window.touched=(window.touched||0)+1">模拟操作</button>');
+  let touches = 0, connected = true;
+  const guard = { check() { if (!connected) throw Error('Browser disconnected'); }, async activity() { touches++; } };
+  const bridge = ai([{ do: 'tap', x: 10, y: 10 }, { do: 'tap', x: 10, y: 10 }]);
+  const ask = bridge.ask;
+  bridge.ask = async text => {
+    expect(touches).toBe(bridge.asked.length === 0 ? 1 : 3);
+    if (bridge.asked.length === 1) connected = false;
+    return ask(text);
+  };
+  const visit = playVenue(page, 'PP电子', { bridge, guard, count: 1, limit: 10, skip: [], settle: 0,
+    shot: async () => 'ok.png', record() {}, log() {} });
+  await expect(visit).rejects.toThrow('Browser disconnected');
+  expect(touches).toBe(3);
+  expect(bridge.asked).toHaveLength(2);
+  expect(await page.evaluate('window.touched')).toBe(1);
+});
+
+test('截图成功后活动登记失败，不能降级为“截图失败”继续交互', async ({ page, browser }) => {
+  const oldRef = process.env.QA_VENUE_DIRECT_REF;
+  process.env.QA_VENUE_DIRECT_REF = 'fixture';
+  const guard = watchBrowser(browser, page, async () => { throw Error('fixture-internal-error'); });
+  const bridge = ai([undefined]);
+  try {
+    const visit = playVenue(page, 'PP电子', { bridge, guard, count: 1, limit: 10, skip: [], settle: 0,
+      shot: async () => 'ok.png', log() {}, record() {} });
+    await expect(visit).rejects.toThrow('受管浏览器活动登记失败');
+    expect(bridge.asked).toHaveLength(0);
+  } finally {
+    guard.dispose();
+    if (oldRef === undefined) delete process.env.QA_VENUE_DIRECT_REF;
+    else process.env.QA_VENUE_DIRECT_REF = oldRef;
+  }
+});
+
+test('记账后失联保留尝试，未提交的动作不再执行，报告只提示复核', async ({ page }) => {
+  await page.setContent(page0);
+  await page.frames()[1].waitForFunction('window.hits');
+  const bridge = ai([{ do: 'pick', options }, { do: 'bet', stake: 4, ...go }, { do: 'bet', stake: 4, ...go }]);
+  const bets: Bet[] = [];
+  const guard = { check() { if (bets.length) throw Error('Browser disconnected'); }, async activity() {} };
+  const run = playVenue(page, 'PP电子', { bridge, guard, count: 1, limit: 10, skip: [], settle: 0,
+    random: () => 0, shot: async () => 'ok.png', record: bet => bets.push(bet), log() {} });
+  await expect(run).rejects.toThrow('Browser disconnected');
+  expect(await page.frames()[1].evaluate('window.hits')).toEqual(['a']);
+  expect(bridge.asked).toHaveLength(2);
+  expect(bets).toHaveLength(1);
+  const visit: Visit = { venue: 'PP电子', picks: ['甲游戏'], bets, from: 0, to: Date.now(), interrupted: true, returned: false };
+  const prior = { ...visit, venue: 'OP体育', bets: [], interrupted: false, problem: '维护' };
+  const report = finalReport('仅自测', 1, [prior, visit], new Map(), []);
+  expect(report.ok).toBe(false);
+  expect(report.text).toMatch(/BLOCKED[\s\S]*已中断 PP电子[\s\S]*尝试投注 1\/1 笔[\s\S]*待核，不补投/);
+  expect(report.text).not.toMatch(/要不要换|部分完成|已查到|✅/);
+  expect(venueProgress(visit, 1, 1, ['PP电子', '下一场'])).not.toContain('接着测');
+  const outside = finalReport('仅自测', 1, [prior], new Map(), ['[中断] 浏览器连接已断开']);
+  expect(outside.text).toContain('BLOCKED');
+  expect(outside.text).not.toContain('要不要换');
 });

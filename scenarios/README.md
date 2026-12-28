@@ -96,7 +96,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 ### 使用受管浏览器
 
-默认由脚本启动本机 Chrome。公司机器人的机器只允许用受管 Chrome，这时用 `caio-test-resources run` 包住场景命令，脚本读到它注入的 `CAIO_TEST_BROWSER_ENDPOINT` 后改为连接，不再自己启动。实现在 [browser.ts](_lib/browser.ts)，新场景用 `page` / `browser` 夹具时从这里导入 `test`。
+默认由脚本启动本机 Chrome。公司机器人的机器只允许用受管 Chrome，这时用宿主机 `caio-test-resources run` 包住场景命令，脚本读到它注入的 `CAIO_TEST_BROWSER_ENDPOINT` 后改为连接，不再自己启动。**娱乐场馆 AI 随机试玩**的 `start` 从 `QA_BROWSER_REF` 读取本轮分配信息并自行调用宿主，无需重复包装，详见 [/qa 步骤 6A](../skills/qa/SKILL.md)。连接实现在 [browser.ts](_lib/browser.ts)，新场景用 `page` / `browser` 夹具时从这里导入 `test`。
 
 连接受管 Chrome 时，网络和代理由那台 Chrome 决定，投注场景后台原有的「不走代理」设置不生效。
 

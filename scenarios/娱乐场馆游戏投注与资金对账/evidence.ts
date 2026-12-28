@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Frame, Locator, Page, TestInfo } from '@playwright/test';
 import { reportMeta, reportProblem, reportRow, type Status } from '../_lib/final-report';
+import { connectionProblem } from '../_lib/managed-browser';
 import { oddsLabels, type Attempt, type Shot, type Venue } from './model';
 import { BrokenRound, describe, localTime, type Plan } from './run';
 
@@ -10,7 +11,7 @@ const accounts = () => [process.env.TESTENV_ACCOUNTS_ADMIN_USERNAME, process.env
 // 去掉账号、网址、单号和长串标识，合并空白，避免破坏记录表格
 export function scrub(text: string) {
   for (const name of accounts()) text = text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '***');
-  return text.replace(/https?:\S+|PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{6,}|[A-Za-z0-9_-]{25,}/gi, '…').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  return text.replace(/(?:https?|wss?):\S+|PLAYER\d+|(?:\d{1,3}\.){3}\d{1,3}|\d{6,}|[A-Za-z0-9_-]{25,}/gi, '…').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
 }
 
 // 会员登录没完成。message 由 wallet.ts 用固定步骤名和脱敏后的页面提示拼成，可以直接写进报告；shot 是截图文件名。
@@ -20,9 +21,18 @@ export class LoginFailed extends Error {
 
 // 报告只留简短错误，避免把原始页面、动态码、网址或输入值写进记录。页面操作失败时写明卡在哪个元素。
 export function safeReason(e: unknown): string {
+  const interrupted = connectionProblem(e);
+  if (interrupted) return interrupted;
   if (e instanceof BrokenRound || e instanceof LoginFailed) return e.message;
   const full = e instanceof Error ? e.message.replace(/\x1b\[[\d;]*m/g, '') : '';
   const first = full.split('\n', 1)[0];
+  // 只有导航类错误标成加载失败。元素等待超时和明确的业务校验仍由下面的分支说明。
+  if (/^(?:(?:page|frame)\.(?:goto|reload|goBack|goForward|waitForNavigation|waitForLoadState):|navigation timeout)/i.test(first)) {
+    if (/timeout|timed out/i.test(first)) return '页面加载超时';
+    if (/net::ERR_|NS_ERROR_/i.test(first)) return '页面加载失败，网络请求异常';
+    return '页面导航失败';
+  }
+  if (/^page\.screenshot:/i.test(first)) return /timeout|timed out/i.test(first) ? '页面截图超时' : '页面截图失败';
   if (/[\u4e00-\u9fa5]/.test(first) && !/密码|验证码|令牌|输入值|用户名|locator\.|expect\(/i.test(first)) {
     return scrub(first).slice(0, 110);
   }
