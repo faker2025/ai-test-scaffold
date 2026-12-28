@@ -110,9 +110,11 @@ export function adminSession(file = DEFAULT_ADMIN_STORAGE): { storageState?: str
 export async function checkAdminSession(headless: boolean): Promise<void> {
   console.log('[后台预检] 模式=登录预检');
   if (production()) throw new Error('生产后台禁止自动识别，请使用人工验证');
+  const session = adminSession();
+  if (!session.storageState) console.log('[后台预检] 没有已保存会话，开始账号密码登录');
   const browser = await openBrowser({ channel: 'chrome', headless, args: ['--no-proxy-server'] });
   try {
-    const page = await browser.newPage(adminSession());
+    const page = await browser.newPage(session);
     const result = await loginAdmin(page, { manualFallback: false });
     console.log(result.alreadyLoggedIn
       ? '[后台预检] 复用有效登录态，未尝试登录'
