@@ -1,4 +1,4 @@
-// 两页注册表单自检：离线页面，不访问任何环境。
+// 生产注册表单（一页、两页）自检：离线页面，不访问任何环境。
 //   npx playwright test --config scenarios/playwright.config.ts "scenarios/_lib/register-form-selftest.spec.ts" --project=h5
 import { expect, test, type Page } from '@playwright/test';
 import { fillAccountPage, fillIdentityPage, handleRegisterCaptcha, IDENTITY } from './register-form';
@@ -23,7 +23,7 @@ const setup = (page: Page, broken = false) => page.setContent(`<body>
   </script></body>`);
 
 const fill = async (page: Page) => {
-  await fillAccountPage(page, 'autoabc', (hint) => page.getByRole('textbox', { name: hint, exact: true }).fill('Offline123'));
+  expect(await fillAccountPage(page, 'autoabc', (hint) => page.getByRole('textbox', { name: hint, exact: true }).fill('Offline123'))).toBe(true);
   await fillIdentityPage(page);
 };
 
@@ -35,6 +35,19 @@ test('两页都填好，回显正确，不点任何「注册」', async ({ page 
   await expect(page.getByPlaceholder('请输入常住地址')).toHaveValue(IDENTITY.address);
   await expect(page.locator('#c')).toHaveText(IDENTITY.country);
   await expect(page.locator('#d')).toHaveText(IDENTITY.birthday);
+  expect(await page.evaluate('hits')).toEqual([]);
+});
+
+test('没有「下一页」按一页表单填，不点任何「注册」', async ({ page }) => {
+  // 确认地区期间先不显示「下一页」，与两页表单开头一样
+  await page.setContent(`<body><button onclick="hits.push('顶部注册')">注册</button><p id=wait>正在确认所在地区…</p>
+    <input placeholder="请输入用户名"><input type=password placeholder="请输入密码 8-16位数字+字母"><input type=password placeholder="请再次输入密码">
+    <button onclick="hits.push('提交')">注册</button><script>hits=[];setTimeout(()=>wait.remove(),500)</script></body>`);
+  const secret = (hint: string) => page.getByRole('textbox', { name: hint, exact: true }).fill('Offline123');
+  expect(await fillAccountPage(page, 'autoabc', secret)).toBe(false);
+  await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('autoabc');
+  await expect(page.getByPlaceholder('请输入密码 8-16位数字+字母')).toHaveValue('Offline123');
+  await expect(page.getByPlaceholder('请再次输入密码')).toHaveValue('Offline123');
   expect(await page.evaluate('hits')).toEqual([]);
 });
 

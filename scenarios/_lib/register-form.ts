@@ -1,4 +1,4 @@
-// 生产的两页注册表单（按访问地区显示身份核验）。SIT、UAT 是一页表单，仍写在场景脚本里。
+// 生产的注册表单：按访问地区显示一页，或带身份核验的两页。SIT、UAT 是一页表单，仍写在场景脚本里。
 // 资料全部是测试资料，公司已允许在生产使用（测试人员 2026-12-26 说明）。
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -22,15 +22,28 @@ async function picked(page: Page, hint: string, value: string): Promise<void> {
     { message: `「${hint}」回显的不是 ${value}` }).toContain(value);
 }
 
-/** 第 1 页：账号和密码，点「下一页」到身份信息页。secret 由场景传入，填完会让输入框失焦 */
-export async function fillAccountPage(page: Page, username: string, secret: (hint: string) => Promise<void>): Promise<void> {
-  // 打开后先「正在确认所在地区…」，之后才出现「下一页」
-  await last(page, '下一页').waitFor({ timeout: 60_000 });
+/**
+ * 填账号和密码。有「下一页」就点进身份信息页，返回 true；一页表单填完返回 false，不点「注册」。
+ * secret 由场景传入，填完会让输入框失焦
+ */
+export async function fillAccountPage(page: Page, username: string, secret: (hint: string) => Promise<void>): Promise<boolean> {
+  const next = last(page, '下一页');
+  // 「正在确认所在地区…」期间还没有「下一页」，等它结束再判断是哪种表单
+  await page.getByRole('textbox', { name: '请输入密码 8-16位数字+字母', exact: true }).waitFor({ timeout: 60_000 });
+  await expect(page.getByText('正在确认所在地区'), '一直在确认所在地区').toBeHidden({ timeout: 60_000 });
+  await next.or(page.getByRole('textbox', { name: '请再次输入密码', exact: true })).first().waitFor({ timeout: 60_000 });
+  if (!(await next.isVisible())) {
+    await page.getByRole('textbox', { name: '请输入用户名', exact: true }).fill(username);
+    await secret('请输入密码 8-16位数字+字母');
+    await secret('请再次输入密码');
+    return false;
+  }
   await page.getByRole('textbox', { name: '请输入您的账号', exact: true }).fill(username);
   await secret('请输入密码 8-16位数字+字母');
   await secret('请确认密码 8-16位数字+字母');
-  await last(page, '下一页').click();
+  await next.click();
   await page.getByRole('textbox', { name: '请输入证件上的姓名', exact: true }).waitFor({ timeout: 60_000 });
+  return true;
 }
 
 /** 第 2 页：填身份信息并核对回显，不点「注册」 */
