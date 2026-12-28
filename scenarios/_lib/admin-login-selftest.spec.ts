@@ -163,6 +163,12 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
   const server = createServer((req, res) => {
     if (req.method === 'POST') posts++;
     res.setHeader('content-type', 'text/html; charset=utf-8');
+    if (req.headers.cookie?.includes('JSESSIONID=offline')) return res.destroy();
+    if (req.headers.cookie?.includes('JSESSIONID=unavailable')) {
+      res.statusCode = 502;
+      return res.end('<p class="dl-title">mock-private-body</p>');
+    }
+    if (req.headers.cookie?.includes('JSESSIONID=loading')) return res.end('<p>mock-private-body</p>');
     res.end(/JSESSIONID=good-1/.test(req.headers.cookie ?? '') ? '<p class="dl-title">后台</p>' : '<input id="loginName"><input id="password"><input id="code">');
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
@@ -173,9 +179,10 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TESTENV_') && k !== 'AI_TEST_ACCOUNTS_DIR'));
   const env = { ...clean, AI_TEST_ENV: 'uat', AI_TEST_ENV_FILE: path.join(accounts, 'u1.toml'), PYTHONUTF8: '1' };
   // 异步运行，服务器在本进程里，不能卡住
+  let iteration = 0;
   const run = (cmd: string, input = '') => new Promise<string>(r => {
     let out = '';
-    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('run')], { cwd: root, env });
+    const child = spawn(py, ['scripts/test-env.py', cmd, '--output', info.outputPath('run-' + ++iteration)], { cwd: root, env });
     for (const s of [child.stdout, child.stderr]) s.on('data', d => out += d);
     child.on('close', () => r(out));
     child.stdin.end(input);
@@ -183,14 +190,27 @@ test('存 Cookie：能登录才保存，坏的不顶掉原来的，不回显，�
   const saved = () => existsSync(path.join(accounts, '.sessions')) ? readdirSync(path.join(accounts, '.sessions')) : [];
   try {
     expect(await run('save-admin-cookie', '格式不对')).toContain('没有保存');
-    expect(await run('save-admin-cookie', 'JSESSIONID=stale-9')).toContain('没有保存');
+    const stale = await run('save-admin-cookie', 'JSESSIONID=stale-9');
+    expect(stale).toContain('没有保存');
+    expect(stale).toContain('模式=仅校验会话，未尝试登录');
+    expect(stale).toContain('校验时显示登录页，未尝试登录');
+    expect(stale).not.toContain('stale-9');
     expect(saved()).toEqual([]);
     const ok = await run('save-admin-cookie', 'Cookie: lang=zh; JSESSIONID=good-1\n');
     expect(ok).toContain('[OK] 已保存');
     expect(ok).not.toContain('good-1');
     expect(saved()).toEqual([expect.stringMatching(/^admin-uat-[0-9a-f]{8}\.json$/)]);
     expect(await run('save-admin-cookie', 'JSESSIONID=stale-9')).toContain('没有保存');
-    expect(await run('check-admin-session')).toContain('[OK] 后台登录状态可用');
+    for (const [state, why] of [['unavailable', 'HTTP 502'], ['loading', '会话状态未确认'], ['offline', '后台页面打开失败']]) {
+      const out = await run('save-admin-cookie', 'JSESSIONID=' + state);
+      expect(out).toContain(why);
+      expect(out).toContain('没有保存');
+      expect(out).not.toMatch(/已过期|mock-private-body|JSESSIONID=/);
+    }
+    const restored = await run('check-admin-session');
+    expect(restored).toContain('模式=登录预检');
+    expect(restored).toContain('复用有效登录态，未尝试登录');
+    expect(restored).toContain('[OK] 后台登录状态可用');
     expect(posts).toBe(0);
   } finally {
     server.closeAllConnections();

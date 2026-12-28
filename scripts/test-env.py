@@ -535,7 +535,7 @@ def cmd_save_admin_cookie(args: list[str]) -> int:
     finally:
         if code != 0:  # 不能用就还原，不顶掉原来的
             write(old) if old is not None else file.unlink()
-    print("[OK] 已保存，请删除带 Cookie 的消息" if code == 0 else "[FAIL] 这份 Cookie 登录不了后台，没有保存。可能复制不全、已过期或在别处重新登录过")
+    print("[OK] 已保存，请删除带 Cookie 的消息" if code == 0 else "[FAIL] 后台会话校验未通过，没有保存。原因见上方校验结果")
     return code
 
 

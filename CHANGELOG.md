@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- 2026-12-28 `/qa` 与场景文档改为：UAT、SIT 后台登录态失效时由 `check-admin-session` 自动账号密码 + 本地 OCR 登录并保存；`save-admin-cookie` 仍只校验。预检日志写明是否尝试登录。生产仍禁止 OCR。同步修正 `scenario-run`、场馆场景和存取款场景中「团队机器只校验、发起人自己登录」的旧说法。
+- 2026-12-28 后台预检区分「登录预检」和「仅校验会话」。校验遇到本机会话缺失、HTTP 错误、未知页面或网络故障时不再笼统报告过期。同步更新 `/qa` 的脱敏报告规则，保留原有暂停条件。
 - 2026-12-27 `admin-login.ts` 去掉 `onlyCheck` 抛「后台登录状态无效或已过期」的拦截，登录流程始终可自动 OCR 登录；`save-admin-cookie` 改用独立的 `verifyAdminSession()` 只校验已保存登录态
 - 2026-12-27 `check-admin-session` 改为用独立模式 `SAVE_SESSION=check`，不再依赖 `ADMIN_CHECK_ONLY` 环境变量，确保走到自动 OCR 登录；`save-admin-cookie` 用 `check-cookie` 只校验；日志先输出「检查登录态，失效时自动 OCR 登录并保存」
 - 2026-12-27 后台登录改为脚本自动登录：去掉 `ADMIN_SESSION_ONLY` 对 UAT/SIT 自动 OCR 的拦截；`check-admin-session` 登录态失效时自动用账号密码 + 本地 OCR 登录并保存，场景和 `save-admin-session` 同样自动（`--manual` 才人工）；`save-admin-cookie` 校验 Cookie 时仍只检查不自动登录
