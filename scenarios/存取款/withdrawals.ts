@@ -1,5 +1,6 @@
 // 存取款场景 S0 / S2 / S4。入口来自录制 02、07、08；不根据充值渠道推断提现方式。
 import { expect, type Page } from '@playwright/test';
+import { production } from '../_lib/testenv';
 
 export const WITHDRAW_AMOUNT = 200;
 export const WITHDRAWALS = [
@@ -72,7 +73,17 @@ export async function prepareWithdrawal(page: Page, method: Withdrawal, dryRun: 
   const count = (await accountArea.innerText()).trim().match(title);
   if (!count || !Number(count[1])) return { blocked: '收款账户或地址未绑定' };
 
-  const amount = page.getByRole('textbox', { name: /^请输入\s*200\.00\s*~/ });
+  // 各环境、各方式的限额不同（SIT 2026-12-30：虚拟币 100 起，数字币 20 ~ 21）。切换标签后限额可能晚一点更新，不含 200 时多等一会儿
+  const amount = page.getByRole('textbox', { name: /^请输入\s*[\d,.]+\s*~/ });
+  let limit = '';
+  const fits = async () => {
+    limit = await amount.evaluate((e) => e.getAttribute('aria-label') || e.getAttribute('placeholder') || '', undefined, { timeout: 5_000 }).catch(() => '');
+    const [min, max] = (limit.match(/[\d,.]+/g) ?? []).map((n) => Number(n.replace(/,/g, '')));
+    return min <= WITHDRAW_AMOUNT && WITHDRAW_AMOUNT <= max;
+  };
+  if (!(await expect.poll(fits, { timeout: 15_000 }).toBe(true).then(() => true, () => false))) {
+    return { blocked: limit ? `限额 ${limit.replace(/^请输入\s*/, '')}，不含 ${WITHDRAW_AMOUNT}` : '没有读到提现限额' };
+  }
   await amount.fill(String(WITHDRAW_AMOUNT));
   const submit = page.getByRole('button', { name: '立即提现', exact: true });
   if (!(await submit.isEnabled())) return { blocked: '立即提现不可用，请核对绑定、限额及账户条件' };
@@ -82,7 +93,16 @@ export async function prepareWithdrawal(page: Page, method: Withdrawal, dryRun: 
   await submit.click();
   const pay = page.locator('section').filter({ hasText: /提现金额\s*¥\s*200\.00(?!\d)/ }).filter({ visible: true });
   const notice = page.getByRole('button', { name: '我知道了', exact: true });
-  await pay.or(notice).first().waitFor({ state: 'visible' });
+  const risk = page.getByText(/^继续出款/).filter({ visible: true });
+  await pay.or(notice).or(risk).first().waitFor({ state: 'visible' });
+  if (await risk.count()) {
+    // 银行卡「风险提示」：倒计时约 60 秒，结束后才能点「继续出款」（SIT 2026-12-30）
+    if (production()) return { blocked: '出现银行卡风险提示，生产不继续出款' };
+    const counting = page.getByText(/[（(]\s*\d+\s*s\s*[）)]/i).filter({ visible: true });
+    if (!(await expect(counting).toHaveCount(0, { timeout: 90_000 }).then(() => true, () => false))) return { blocked: '风险提示倒计时没有结束，未继续出款' };
+    await risk.last().click();
+    await pay.or(notice).first().waitFor({ state: 'visible' });
+  }
   if (await notice.isVisible()) {
     const dialog = page.locator('.global-overlay, [role="dialog"], [aria-modal="true"]').filter({ has: notice }).last();
     const text = await dialog.innerText({ timeout: 1_000 }).catch(() => '');

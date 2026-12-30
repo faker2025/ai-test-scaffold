@@ -19,7 +19,7 @@ import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-r
 import { adminSession, checkAdminSession, loginAdmin, preferAdminOcr } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
 import { installToastRecorder } from '../_lib/toasts';
-import { submitDeposit } from './deposits';
+import { hasTab, submitDeposit } from './deposits';
 import { watchApi } from '../_lib/api-watch';
 import { watchBackend } from '../_lib/backend';
 import { resolveMembers, type Members } from './members';
@@ -481,7 +481,15 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
     if (!withdrawOnly) await keepGoing('S1 读存款渠道', async () => {
       await openDeposit(page);
       const all: Channel[] = [];
-      for (const tab of DEPOSIT_TABS) all.push(...(await readChannels(page, tab)));
+      const missing: string[] = [];
+      for (const tab of DEPOSIT_TABS) {
+        if (await hasTab(page, tab)) all.push(...(await readChannels(page, tab)));
+        else missing.push(tab);
+      }
+      if (missing.length) {
+        reportProblem(testInfo, '告警', `S1 存款页没有显示：${missing.join('、')}，已跳过`);
+        await checkpointShot(page, testInfo, 'CP1 存款页缺少标签');
+      }
       const eligible = all.filter((c) => c.min <= DEPOSIT_AMOUNT && DEPOSIT_AMOUNT <= c.max);
       if (eligible.length < 2) testInfo.annotations.push({ type: eligible.length ? '存款渠道不足' : 'S1 BLOCKED', description: `限额包含 100 的存款渠道只有 ${eligible.length} 个` });
       depositChannels = eligible.length < 2 ? eligible : pick(eligible, rand);

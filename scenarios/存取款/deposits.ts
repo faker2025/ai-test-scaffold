@@ -3,6 +3,10 @@ import type { Page } from '@playwright/test';
 import { clearToasts, readToasts } from '../_lib/toasts';
 import { withdrawalText } from './withdrawals';
 
+/** 充值标签有没有显示。各环境开放的标签不同，没有的跳过，不影响其他标签 */
+export const hasTab = (page: Page, tab: string, timeout = 15_000): Promise<boolean> =>
+  page.getByText(tab, { exact: true }).first().waitFor({ timeout }).then(() => true, () => false);
+
 /**
  * 点「立即充值」，等下单接口返回后关掉第三方支付窗口（不操作），返回页面提示，没有时为空。
  * 网站先弹出空白窗口、再发下单请求：窗口一弹出就离开充值页会打断请求，订单可能没有生成（2026-12-19 SIT 拦截请求验证）。

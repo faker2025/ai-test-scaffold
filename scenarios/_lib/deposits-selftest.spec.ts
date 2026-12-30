@@ -1,7 +1,7 @@
 // 自测：提交充值。不访问测试环境，页面行为按 2026-12-19 SIT 实测模拟：先弹空白窗口，再发下单请求。
 import { expect, type Page } from '@playwright/test';
 import { test } from './browser';
-import { submitDeposit } from '../存取款/deposits';
+import { hasTab, submitDeposit } from '../存取款/deposits';
 import { installToastRecorder } from './toasts';
 
 async function open(page: Page, opt: { notice?: boolean; status?: number; delay?: number; abort?: boolean }) {
@@ -53,4 +53,11 @@ test('请求失败或一直没有请求时说明原因', async ({ page }) => {
   expect(await submitDeposit(page)).toContain('下单请求失败');
   await page.setContent('<button>立即充值</button>');
   expect(await submitDeposit(page, 4_000)).toContain('4 秒内没等到下单接口返回');
+});
+
+test('没显示的充值标签能认出来，晚出现的不会漏', async ({ page }) => {
+  await page.setContent('<p>虚拟币充值</p><p hidden>数字币充值</p><script>setTimeout(() => document.querySelector("[hidden]").hidden = false, 500)</script>');
+  expect(await hasTab(page, '虚拟币充值')).toBe(true);
+  expect(await hasTab(page, '数字币充值')).toBe(true);
+  expect(await hasTab(page, '银行卡充值', 300)).toBe(false);
 });

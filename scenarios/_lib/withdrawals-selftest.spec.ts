@@ -113,3 +113,46 @@ test('银行卡收款区域标题为「提现银行」时也能识别，0 张卡
   await page.setContent(html(0));
   expect((await prepareWithdrawal(page, WITHDRAWALS[0], true)).blocked).toContain('未绑定');
 });
+
+const setLimit = (page: Page, text: string) => page.getByRole('textbox').evaluate((el, t) => { el.setAttribute('aria-label', t); el.setAttribute('placeholder', t); }, text);
+
+test('限额含 200 就能填，不含时写明限额，不提交', async ({ page }) => {
+  await fixture(page);
+  await setLimit(page, '请输入 100.00 ~ 199,999.00');
+  expect((await prepareWithdrawal(page, WITHDRAWALS[2], true)).preview).toBe(true);
+  await setLimit(page, '请输入 20.00 ~ 21.00');
+  expect(await prepareWithdrawal(page, WITHDRAWALS[3], false)).toEqual({ blocked: '限额 20.00 ~ 21.00，不含 200' });
+  await expect(page.locator('#apply')).toHaveAttribute('data-count', '0');
+});
+
+for (const live of [false, true]) {
+  test(`银行卡风险提示${live ? '在生产不继续' : '等倒计时结束后只点一次'}`, async ({ page }) => {
+    await fixture(page);
+    await page.locator('#account').evaluate((el) => {
+      const risk = document.createElement('div');
+      risk.innerHTML = '<p>风险提示</p><button>选择其他银行卡(0)</button><button id="go" data-count="0" data-early="0"><span>继续出款</span> <i>(2s)</i></button>';
+      (document.querySelector('#apply') as HTMLElement).onclick = () => {
+        el.after(risk);
+        const go = document.querySelector('#go') as HTMLElement;
+        go.onclick = () => {
+          if (go.querySelector('i')) return void (go.dataset.early = '1');
+          go.dataset.count = String(Number(go.dataset.count) + 1);
+          risk.hidden = true;
+          (document.querySelector('#payment') as HTMLElement).hidden = false;
+        };
+        setTimeout(() => go.querySelector('i')!.remove(), 1500);
+      };
+    });
+    const old = process.env.TESTENV_PRODUCTION;
+    process.env.TESTENV_PRODUCTION = String(live);
+    try {
+      const result = await prepareWithdrawal(page, WITHDRAWALS[0], false);
+      if (live) expect(result.blocked).toContain('生产不继续');
+      else expect(result.pay).toBeDefined();
+    } finally {
+      if (old === undefined) delete process.env.TESTENV_PRODUCTION; else process.env.TESTENV_PRODUCTION = old;
+    }
+    await expect(page.locator('#go')).toHaveAttribute('data-early', '0');
+    await expect(page.locator('#go')).toHaveAttribute('data-count', live ? '0' : '1');
+  });
+}
