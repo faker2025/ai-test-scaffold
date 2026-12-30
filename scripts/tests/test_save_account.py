@@ -194,6 +194,8 @@ class SaveAccountTest(unittest.TestCase):
         self.tool("save-account", "admin", data={"username": "mock_admin", "password": "x"}, env="test")
         self.assertIn("可选：automock1", check()[1])
         self.assertEqual(self.tool("save-account", "cash_user", "--from", "automock1", env="test")[0], 0)
+        self.assertEqual(check()[0], 1)  # 完整流程缺收款会员，只存款不需要
+        self.assertEqual(check(SCENARIO_DEPOSIT_ONLY="1")[0], 0)
         for bad in ("nobody", "mock_admin"):
             self.assertEqual(self.tool("save-account", "cash_user", "--from", bad, env="test")[0], 1)
         self.assertEqual(self.tool("save-account", "user", data={"username": "automock1"}, env="test")[0], 0)

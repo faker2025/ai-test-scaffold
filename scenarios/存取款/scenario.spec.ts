@@ -6,6 +6,7 @@
 //   存取款走到「立即充值」「立即提现」前、互转走到支付密码弹层即停（不输密码），用来提前检查定位。
 // 互转前置：付款会员必须有一笔已完成的银行卡提现。没有时，等测试人员在后台通过本次的银行卡提现（最多 10 分钟），脚本自己不审核。
 // 只跑互转（跳过存款、取款，可与预演同用）：设置 SCENARIO_TRANSFER_ONLY=1。
+// 只跑存款（S0、S1、S3，跳过取款、互转，可与预演同用）：设置 SCENARIO_DEPOSIT_ONLY=1。
 // 定向提现：SCENARIO_WITHDRAW_ONLY=虚拟币,数字人民币 只走 S0、S2、S4。首次先配合 SCENARIO_DRY_RUN=1 预演。
 // 自己指定会员：SCENARIO_PAYER=<已保存的付款会员> SCENARIO_PAYEE=<收款会员用户名>。查单时也要带上相同的会员。
 // 复现某次的随机渠道：设置 SCENARIO_SEED=<执行记录里的 seed>
@@ -19,7 +20,7 @@ import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-r
 import { adminSession, checkAdminSession, loginAdmin, preferAdminOcr } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
 import { installToastRecorder } from '../_lib/toasts';
-import { chooseAmount, findTab, isNewDeposit, readNewChannels, submitDeposit } from './deposits';
+import { chooseAmount, findTab, isNewDeposit, parseDepositOnly, readNewChannels, submitDeposit } from './deposits';
 import { watchApi } from '../_lib/api-watch';
 import { watchBackend } from '../_lib/backend';
 import { resolveMembers, type Members } from './members';
@@ -351,7 +352,7 @@ let release: (() => void) | undefined;
 test.beforeEach(async () => {
   const e = process.env, orders = e.SCENARIO_ORDERS;
   // 缺收款会员时在登录前就停，不等存取款都提交了才发现
-  members = resolveMembers(e, orders ? /(^|,)\s*T:/.test(orders) : !e.SCENARIO_VERIFY_ONLY && e.SCENARIO_WITHDRAW_ONLY === undefined);
+  members = resolveMembers(e, orders ? /(^|,)\s*T:/.test(orders) : !e.SCENARIO_VERIFY_ONLY && e.SCENARIO_WITHDRAW_ONLY === undefined && !parseDepositOnly(e));
   console.log(`[账号] 付款会员 ${members.payer}，收款会员 ${members.payee ?? '无'}`);
   if (production() && (orders || e.SCENARIO_VERIFY_ONLY)) throw new Error('生产不登录后台，不能查单，请在前台「交易记录」按订单号核对');
   release = await lockRun([members.payer, ...(production() ? [] : [env('TESTENV_ACCOUNTS_ADMIN_USERNAME')])]);
@@ -370,6 +371,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   const verifyOnly = ordersArg ? 'orders' : process.env.SCENARIO_VERIFY_ONLY;
   const withdrawOnly = parseWithdrawOnly(process.env.SCENARIO_WITHDRAW_ONLY);
   if (withdrawOnly && (transferOnly || verifyOnly)) throw new Error('定向提现不能与只查订单或只跑互转混用');
+  const depositOnly = parseDepositOnly(process.env);
   const seed = Number(process.env.SCENARIO_SEED) || Math.floor(Date.now() / 1000);
   const rand = rng(seed);
   testInfo.annotations.push({ type: 'seed', description: String(seed) });
@@ -393,14 +395,14 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   const plan: [string, string, string, string, boolean][] = [
     ['S0', '登录与准备', '付款会员登录成功，读到钱包余额、存款渠道和提现方式', front + 'S0|CP0)', !verifyOnly],
     ['S1', '存款', `随机 2 个渠道各存 ${DEPOSIT_AMOUNT}，前台交易记录有对应订单号，金额一致`, front + 'S1 |CP1 |D\\d)', !verifyOnly && !transferOnly && !withdrawOnly],
-    ['S2', '取款', `${withdrawOnly ? '指定方式' : '随机 2 种方式'}各取 ${WITHDRAW_AMOUNT}，前台记录有对应订单号，状态「处理中」，钱包金额变化一致`, front + 'S2 |CP2|W\\d)', !verifyOnly && !transferOnly],
+    ['S2', '取款', `${withdrawOnly ? '指定方式' : '随机 2 种方式'}各取 ${WITHDRAW_AMOUNT}，前台记录有对应订单号，状态「处理中」，钱包金额变化一致`, front + 'S2 |CP2|W\\d)', !verifyOnly && !transferOnly && !depositOnly],
     ['S3', '后台核对存款', '每笔存款按订单号查到唯一一条，会员、金额、收款方式一致', front + 'S3 |CP3)', verifyOnly ? listed('D', 0) : !transferOnly && !withdrawOnly],
-    ['S4', '后台核对取款', '每笔取款按订单号查到唯一一条，会员、金额、取款方式一致', front + 'S4 |CP4)', verifyOnly ? listed('W', 1) : !transferOnly],
-    ['S5', '会员互转', `向收款会员转 ${TRANSFER_AMOUNT}，前台记录有对应订单号，金额和收款账号一致`, front + 'S5 |CP5|T\\d)', !verifyOnly && !withdrawOnly],
-    ['S6', '后台核对互转', '按订单号查到唯一一条，付款会员、收款会员、金额一致', front + 'S6 |CP6)', verifyOnly ? /T:/.test(ordersArg) : !withdrawOnly],
+    ['S4', '后台核对取款', '每笔取款按订单号查到唯一一条，会员、金额、取款方式一致', front + 'S4 |CP4)', verifyOnly ? listed('W', 1) : !transferOnly && !depositOnly],
+    ['S5', '会员互转', `向收款会员转 ${TRANSFER_AMOUNT}，前台记录有对应订单号，金额和收款账号一致`, front + 'S5 |CP5|T\\d)', !verifyOnly && !withdrawOnly && !depositOnly],
+    ['S6', '后台核对互转', '按订单号查到唯一一条，付款会员、收款会员、金额一致', front + 'S6 |CP6)', verifyOnly ? /T:/.test(ordersArg) : !withdrawOnly && !depositOnly],
   ];
   reportMeta(testInfo, {
-    mode: (dryRun ? '复核，不提交' : verifyOnly ? '只核对已有订单' : withdrawOnly ? '只取款' : transferOnly ? '只互转' : '完整流程') + (frontOnly ? '（只核对前台交易记录，未查后台）' : ''),
+    mode: (dryRun ? '复核，不提交' : verifyOnly ? '只核对已有订单' : withdrawOnly ? '只取款' : depositOnly ? '只存款' : transferOnly ? '只互转' : '完整流程') + (frontOnly ? '（只核对前台交易记录，未查后台）' : ''),
     account: `付款 ${members.payer}，收款 ${members.payee ?? '无'}`,
     next: `不要直接重跑，先拿上面的订单号到${frontOnly ? '前台「交易记录」' : '后台'}查清楚，再决定补哪一项`,
   });
@@ -495,7 +497,9 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
       const eligible = all.filter((c) => c.min <= DEPOSIT_AMOUNT && DEPOSIT_AMOUNT <= c.max);
       if (eligible.length < 2) testInfo.annotations.push({ type: eligible.length ? '存款渠道不足' : 'S1 BLOCKED', description: `限额包含 100 的存款渠道只有 ${eligible.length} 个` });
       depositChannels = eligible.length < 2 ? eligible : pick(eligible, rand);
+      testInfo.annotations.push({ type: '存款渠道', description: depositChannels.map((c) => `${c.tab}/${c.name}`).join('、') });
     });
+    if (depositOnly) return;
 
     await keepGoing('S2 打开取款页', async () => {
       await gotoReady(page, 'zh/mine/withdrawal', () => page.getByRole('button', { name: '立即提现' }).first().waitFor({ timeout: 75_000 }));
@@ -529,7 +533,6 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
       withdrawMethods = chosen;
 
       testInfo.annotations.push(
-        { type: '存款渠道', description: depositChannels.map((c) => `${c.tab}/${c.name}`).join('、') },
         { type: '提现可用次数', description: left ? `${left[1]}/${left[2]}` : '页面未识别' },
         { type: '取款方式', description: chosen.map((w) => w.name + '提现').join('、') },
         { type: '初始余额', description: walletsRead ? `中心钱包 ${wallets0.center.toFixed(2)}，锁定钱包 ${wallets0.locked.toFixed(2)}` : '没读到' },
@@ -591,7 +594,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
     if (depositChannels.length) done('S1', numbers(depositOrders));
   });
 
-  if (!verifyOnly && !transferOnly) await test.step('S2 取款', async () => {
+  if (!verifyOnly && !transferOnly && !depositOnly) await test.step('S2 取款', async () => {
     if (lost) return reportProblem(testInfo, 'BLOCKED', `S2 ${lost}`);
     if (withdrawBlocked) {
       testInfo.annotations.push({ type: 'S2 BLOCKED', description: withdrawBlocked });
@@ -732,7 +735,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   });
 
   // 放在后台核对之后：S4 要求提现单仍是「待审核」，而互转要求银行卡提现已完成
-  if (!verifyOnly && !withdrawOnly) await test.step('S5 会员互转', async () => {
+  if (!verifyOnly && !withdrawOnly && !depositOnly) await test.step('S5 会员互转', async () => {
     if (lost) return reportProblem(testInfo, 'BLOCKED', `S5 ${lost}`);
     const label = 'T1 会员互转';
     const payee = members.payee!; // beforeEach 已检查

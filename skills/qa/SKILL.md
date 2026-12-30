@@ -37,7 +37,7 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 | `/qa 复核 <场景>` | 登录测试环境只读检查，不提交 | 否 |
 | `/qa 查单 <场景> <轮次>` | 登录后台，只查原轮次；钱包未核清时登录前台，把场馆余额收回主账户后核对 | 否 |
 | `/qa 执行 <场景>` | 真实提交，会产生测试账号或模拟订单 | 否 |
-| `/qa 执行 <环境> 存取款 付款 <用户名> 收款 <用户名>` | 自己指定会员。付款会员须已保存（注册场景存下的账号也可以），收款会员只要用户名。可加「只取款 银行卡」或「只互转」；复核时同样可用 | 否 |
+| `/qa 执行 <环境> 存取款 付款 <用户名> 收款 <用户名>` | 自己指定会员。付款会员须已保存（注册场景存下的账号也可以），收款会员只要用户名。可加「只存款」「只取款 银行卡」或「只互转」，不写会员也能加；复核时同样可用 | 否 |
 | `/qa <环境> 场馆投注 …` | 在上面的基础上指定范围。AI 看画面操作，每个场馆随机抽一个游戏投一笔，最后出报告。可加「只测 PP电子、OP彩票」「每个类型随机一个」「只测 体育、电子 类型」「PP电子 的 丧尸列车」「随机 2 个场馆」「每场 2 笔」「单笔不超过 5 元」「不要 <游戏名>」。要固定游戏、逐分核对赔率和钱包时说「固定脚本」 | 否 |
 | `/qa 执行 <环境> 只注册` | 注册一个新会员，「我的」页显示用户名就结束，并存进发起人的账号文件，之后可以补绑 | 否 |
 | `/qa 执行 <环境> 只登录 <用户名>` | 登录已保存的会员，「我的」页显示该用户名就结束，不改任何资料 | 否 |
@@ -125,7 +125,7 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
    AI_TEST_ENV=<环境键，用户没写就是 uat> AI_TEST_ENV_FILE=<该文件> python scripts/test-env.py check-accounts <场景名>
    ```
 
-   - 「存取款」指定了会员或「只取款」时，带上步骤 4 的 `SCENARIO_PAYER`、`SCENARIO_PAYEE`、`SCENARIO_WITHDRAW_ONLY`。「补绑」「只注册」「只登录」的场景名都是「注册到完善个人资料」，带上步骤 4 的 `SCENARIO_ACCOUNT`、`SCENARIO_ONLY`
+   - 「存取款」指定了会员、「只存款」或「只取款」时，带上步骤 4 的 `SCENARIO_PAYER`、`SCENARIO_PAYEE`、`SCENARIO_DEPOSIT_ONLY`、`SCENARIO_WITHDRAW_ONLY`。「补绑」「只注册」「只登录」的场景名都是「注册到完善个人资料」，带上步骤 4 的 `SCENARIO_ACCOUNT`、`SCENARIO_ONLY`
    - 输出 `[FAIL]` 时停止，把输出的「缺少」和「配置方法」**原样**回复给发起人，不自己改写、不省略，也不用别的环境或别人的账号代替。用户没写环境时按 UAT 检查，不反问
    - 输出「没有读到发起人自己的账号文件」时，是命令里的 `AI_TEST_ENV_FILE` 没写对，改对后重新运行，**不要**回复缺少账号，也不要让发起人重新存
    - 输出 `[OK]` 时继续，并在步骤 5A 的开始通知里带上它列出的账号。「另外请确认」的内容也一并转述，只作提醒，不等回复
@@ -194,7 +194,7 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 | 娱乐场馆 AI 随机试玩（说「执行娱乐场馆」时默认用这个） | 无，只说明计划 | 无 | `python scripts/venue-ai.py start --check <轮次>` | 见「步骤 6A」 |
 | 娱乐场馆游戏投注与资金对账（说「固定脚本」时） | `npm run scenario:venues` | `--review` | `--check <轮次>` | `--new <轮次> --fixed --sandbox`，发起人没说「固定脚本」不许加 `--fixed`；`--prepare` 虽不投注但会转账，也算执行 |
 | 体育单关串关与资金对账 | `npm run scenario:sports` | `--review` | `--check <轮次>` | `--new` 或 `--resume <轮次> --sandbox` |
-| 存取款 | 无，只说明计划 | `SCENARIO_DRY_RUN=1` | UAT、SIT 只查已有订单时按原订单使用 `SCENARIO_ORDERS`，后台登录看步骤 3 第 6 条。缺少原单信息时停下补齐 | 不带上述变量运行。付款、收款会员用 `SCENARIO_PAYER`、`SCENARIO_PAYEE` 传用户名，「只取款 银行卡」用 `SCENARIO_WITHDRAW_ONLY=银行卡`，「只互转」用 `SCENARIO_TRANSFER_ONLY=1`，复核时也带上 |
+| 存取款 | 无，只说明计划 | `SCENARIO_DRY_RUN=1` | UAT、SIT 只查已有订单时按原订单使用 `SCENARIO_ORDERS`，后台登录看步骤 3 第 6 条。缺少原单信息时停下补齐 | 不带上述变量运行。付款、收款会员用 `SCENARIO_PAYER`、`SCENARIO_PAYEE` 传用户名，「只存款」用 `SCENARIO_DEPOSIT_ONLY=1`，「只取款 银行卡」用 `SCENARIO_WITHDRAW_ONLY=银行卡`，「只互转」用 `SCENARIO_TRANSFER_ONLY=1`，复核时也带上 |
 | 注册到完善个人资料 | 无，只说明计划 | 无 | 无 | 每次注册一个新账号，并存进发起人的账号文件。「补绑」「续做」时设置 `SCENARIO_ACCOUNT=<用户名>`，写了段号再加 `SCENARIO_ONLY`，不注册新账号。「只注册」（注册测试）只设 `SCENARIO_ONLY=S1`；「只登录」（登录测试）设 `SCENARIO_ONLY=LOGIN` 和 `SCENARIO_ACCOUNT=<用户名>`，没写用户名就先问。「完善资料测试」按「补绑」处理 |
 
 - 完整参数以各 `scenario.md` 为准。后两个场景用 `scenarios/README.md` 的「通用入口」，端为 `--project=h5`，`AI_TEST_ENV` 按「环境」表

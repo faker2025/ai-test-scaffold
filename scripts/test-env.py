@@ -623,7 +623,7 @@ FIELD_NAMES = {"username": "用户名", "password": "登录密码", "pay_passwor
 
 
 def cmd_check_accounts(args: list[str]) -> int:
-    """SCENARIO_PAYER、SCENARIO_PAYEE、SCENARIO_WITHDRAW_ONLY 与存取款脚本含义相同。"""
+    """SCENARIO_PAYER、SCENARIO_PAYEE、SCENARIO_WITHDRAW_ONLY、SCENARIO_DEPOSIT_ONLY 与存取款脚本含义相同。"""
     if len(args) != 1 or args[0] not in SCENARIO_ACCOUNTS:
         print("[FAIL] 用法：python scripts/test-env.py check-accounts <场景名>，场景名为 " + "、".join(SCENARIO_ACCOUNTS))
         return 2
@@ -639,7 +639,7 @@ def cmd_check_accounts(args: list[str]) -> int:
     # 只注册、只登录不进后台
     front_only = scenario == "注册到完善个人资料" and os.environ.get("SCENARIO_ONLY") in ("S1", "LOGIN")
     for role, title, fields in () if front_only else SCENARIO_ACCOUNTS[scenario]:
-        if role == PAYEE and "SCENARIO_WITHDRAW_ONLY" in os.environ or role == ADMIN and real:  # 生产不登录后台
+        if role == PAYEE and ("SCENARIO_WITHDRAW_ONLY" in os.environ or os.environ.get("SCENARIO_DEPOSIT_ONLY") == "1") or role == ADMIN and real:  # 生产不登录后台
             continue
         acc = accounts.get(role, {})
         if role == PAYER and payer is not None:

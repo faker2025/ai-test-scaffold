@@ -3,6 +3,15 @@ import type { Page } from '@playwright/test';
 import { clearToasts, readToasts } from '../_lib/toasts';
 import { withdrawalText } from './withdrawals';
 
+/** 只存款：SCENARIO_DEPOSIT_ONLY=1。写错时直接停下，避免当成完整流程去取款、互转 */
+export function parseDepositOnly(e: NodeJS.ProcessEnv): boolean {
+  const raw = e.SCENARIO_DEPOSIT_ONLY;
+  if (raw === undefined) return false;
+  if (raw !== '1') throw new Error('SCENARIO_DEPOSIT_ONLY 只接受 1');
+  if (e.SCENARIO_WITHDRAW_ONLY !== undefined || e.SCENARIO_TRANSFER_ONLY === '1' || e.SCENARIO_ORDERS || e.SCENARIO_VERIFY_ONLY) throw new Error('只存款不能与只取款、只互转或只查订单混用');
+  return true;
+}
+
 /** 返回页面上显示的那个充值标签，都没有时为空。各环境开放的标签不同，新旧版叫法也不同 */
 export async function findTab(page: Page, names: readonly string[], timeout = 15_000): Promise<string> {
   const tab = page.getByText(new RegExp(`^(?:${names.join('|')})$`)).first();

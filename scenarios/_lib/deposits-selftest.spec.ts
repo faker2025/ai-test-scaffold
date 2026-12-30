@@ -1,7 +1,7 @@
 // 自测：提交充值。不访问测试环境，页面行为按 2026-12-19 SIT 实测模拟：先弹空白窗口，再发下单请求。
 import { expect, type Page } from '@playwright/test';
 import { test } from './browser';
-import { chooseAmount, findTab, readNewChannels, submitDeposit } from '../存取款/deposits';
+import { chooseAmount, findTab, parseDepositOnly, readNewChannels, submitDeposit } from '../存取款/deposits';
 import { installToastRecorder } from './toasts';
 
 async function open(page: Page, opt: { notice?: boolean; status?: number; delay?: number; abort?: boolean }) {
@@ -104,4 +104,13 @@ test('旧版充值页仍点快捷金额', async ({ page }) => {
   await page.setContent('<div onclick="document.title=1">¥ 100</div><div>¥ 1000</div>');
   await chooseAmount(page, 100);
   expect(await page.title()).toBe('1');
+});
+
+test('只存款写错或与其他单项混用时停下，不当成完整流程', () => {
+  expect(parseDepositOnly({})).toBe(false);
+  expect(parseDepositOnly({ SCENARIO_DEPOSIT_ONLY: '1', SCENARIO_DRY_RUN: '1' })).toBe(true);
+  for (const bad of ['', '0', 'true']) expect(() => parseDepositOnly({ SCENARIO_DEPOSIT_ONLY: bad })).toThrow('只接受 1');
+  for (const mix of [{ SCENARIO_WITHDRAW_ONLY: '银行卡' }, { SCENARIO_TRANSFER_ONLY: '1' }, { SCENARIO_ORDERS: 'D:1' }, { SCENARIO_VERIFY_ONLY: '1,0' }]) {
+    expect(() => parseDepositOnly({ SCENARIO_DEPOSIT_ONLY: '1', ...mix })).toThrow('混用');
+  }
 });
