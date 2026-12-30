@@ -2,6 +2,7 @@
 import { test, type Browser } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { saveSide, watchBackend } from '../_lib/backend';
 import { openBrowser } from '../_lib/browser';
 import { connectionProblem, watchBrowser } from '../_lib/managed-browser';
 import { adminSession, checkAdminSession, loginAdmin, preflightAdminOcr } from '../_lib/admin-login';
@@ -110,6 +111,7 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       mobile = await openBrowser({ channel: 'chrome', headless });
       const h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
         isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
+      watchBackend(h5, info);
       const live = watchBrowser(mobile, h5);
       guard = live;
       bridge.setGuard(() => live.check());
@@ -284,6 +286,9 @@ test('娱乐场馆 AI 随机试玩', async ({ headless }, info) => {
       '账号：' + (process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME ?? '未配置') + '，开始时间：' + started + '，脚手架版本：' + commit,
       '预期：每个场馆投注 ' + count + ' 笔，前台受理，后台查到对应注单，余额收回'].join('\n'), count, visits, checks, notes);
     ok = result.ok;
+    // 只查后台的轮次没有前台结果，不参与对比
+    if (mode !== 'check') saveSide(path.resolve(__dirname, '../../.playwright-mcp/reports', '娱乐场馆AI试玩-' + run), info.annotations, {
+      title: '娱乐场馆 AI 随机试玩', started, result: ok ? 'PASS' : '未全部通过', mode: '每场 ' + count + ' 笔', account: process.env.TESTENV_ACCOUNTS_CASH_USER_USERNAME, changed, rows: result.rows, others: notes });
     const file = info.outputPath('执行记录.md');
     writeFileSync(file, '# 娱乐场馆 AI 随机试玩 ' + run + '\n\n' + result.text + '\n\n## 过程\n\n| 时间 | 段 | 结果 | 说明 |\n|---|---|---|---|\n' +
       evidence.lines.join('\n') + '\n\n## 截图\n\n' + evidence.pictures.map(p => '- [' + p + '](./' + p + ')').join('\n') + '\n');

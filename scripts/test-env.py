@@ -16,6 +16,7 @@
   python scripts/test-env.py totp --stdin          # 从标准输入读临时密钥（Base32 或 otpauth:// 链接），用于注册时刚绑定的 2FA；不需要 test-env.toml
 
 文件查找：环境变量 AI_TEST_ENV_FILE → 当前目录 test-env.toml。
+Java 转 Go 对比：AI_TEST_BACKEND=go 时会员端改用当前环境的 h5_url_go，java 时仍用 h5_url；结果用 scripts/compare-backends.py 对比。
 当前环境：环境变量 AI_TEST_ENV → 团队账号目录（同目录有 base.toml）固定 uat → 文件顶层 default。
 敏感键（与 apps 的 testenv.py 一致）：键名含 password / passwd / pwd / secret / token / api_key / cookie。
 密钥名：TESTENV_ + 键路径大写、点换成下划线，例如 accounts.user.password → TESTENV_ACCOUNTS_USER_PASSWORD。
@@ -56,6 +57,7 @@ ENV_FILE_VAR = "AI_TEST_ENV_FILE"
 ENV_NAME_VAR = "AI_TEST_ENV"
 ACCOUNTS_DIR_VAR = "AI_TEST_ACCOUNTS_DIR"
 PRODUCTION_VAR = "AI_TEST_PRODUCTION"
+BACKEND_VAR = "AI_TEST_BACKEND"
 # 允许在生产运行的脚本，都不登录后台。娱乐场馆固定脚本依赖后台核单，不在内
 PRODUCTION_SPECS = ("ai.spec.ts", "注册到完善个人资料", "存取款", "体育单关串关与资金对账")
 SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api_?key|cookie", re.IGNORECASE)
@@ -105,6 +107,15 @@ def load_env(path: Path, allow_production: bool = False) -> tuple[str, dict]:
         raise TestEnvError(f"环境 {name!r} 不存在（可选：{', '.join(names) or '无'}）")
     if env.get("production") is True and not (allow_production and os.environ.get(PRODUCTION_VAR) == name):
         raise TestEnvError(f"环境 {name!r} 标记为 production，禁止使用")
+    # Java 转 Go 对比：两边共用账号、后台和流水，只换会员端网址
+    backend = os.environ.get(BACKEND_VAR, "").strip()
+    if backend:
+        if backend not in ("java", "go") or env.get("production") is True:
+            raise TestEnvError(f"{BACKEND_VAR} 只能是 java 或 go，且不能用于生产")
+        if backend == "go":
+            if not env.get("h5_url_go"):
+                raise TestEnvError(f"环境 {name} 还没写 h5_url_go（Go 会员端网址），请先在 {path.name} 里配置")
+            env = {**env, "h5_url": env["h5_url_go"]}
     return name, env
 
 

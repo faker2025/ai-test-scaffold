@@ -67,6 +67,7 @@ desc     = "普通会员，与 user 互动（关注 / 私信 / 转账等）"
 [test]
 pc_url   = "https://test.example.com"
 h5_url   = "https://m-test.example.com"
+# h5_url_go = "https://m-go-test.example.com"   # 可选，Java 转 Go 对比时的 Go 会员端网址，账号和后台与上面共用
 api_base = "https://api-test.example.com"
 
 [test.accounts.user]

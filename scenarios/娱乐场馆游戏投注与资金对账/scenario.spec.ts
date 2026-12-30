@@ -2,6 +2,7 @@
 // npm run scenario:venues -- --review
 // npm run scenario:venues -- --preview
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { watchBackend } from '../_lib/backend';
 import { openBrowser } from '../_lib/browser';
 import { env } from '../_lib/testenv';
 import { adminSession, loginAdmin, isAdminLoggedIn } from '../_lib/admin-login';
@@ -69,6 +70,7 @@ test('娱乐场馆游戏投注与资金对账 · S1 到 S6', async ({ headless }
         mobile = await openBrowser({ channel: 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 659 }, deviceScaleFactor: 1,
           isMobile: true, hasTouch: true, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
+        watchBackend(h5, info);
         await loginMember(h5);
       }
       await loginAdmin(admin, { account: 'admin', storageStatePath: false, manualFallback: !headless });

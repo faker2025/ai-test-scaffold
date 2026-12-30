@@ -692,6 +692,7 @@ export function venueProgress(v: Visit, count: number, done: number, names: read
 export function finalReport(title: string, count: number, visits: readonly Visit[], checks: ReadonlyMap<Visit, Check | string>,
     notes: readonly string[]) {
   const failed: Visit[] = [];
+  const rows: { id: string; name: string; status: string; actual: string }[] = [];
   const interrupted = visits.some(v => v.interrupted) || notes.some(n => n.startsWith('[中断]'));
   let unchecked = 0;
   const lines = visits.map(v => {
@@ -710,6 +711,8 @@ export function finalReport(title: string, count: number, visits: readonly Visit
       !(typeof check === 'object' && check.extra.length);
     if (wait) unchecked++;
     const manual = v.bets.map(b => '\n  ' + (!late.includes(b) ? '已查到：' : interrupted ? '待核，不补投：' : b.placed === false ? '没看到注单号，可能没投出去：' : '待核：') + localTime(b.at) + '「' + b.game + '」' + b.stake + ' 元' + (orderNo(b, check) ? '，注单号 ' + orderNo(b, check) : '') + (b.read ? '（AI 读自截图 ' + b.read + '）' : '')).join('');
+    rows.push({ id: visitName(v), name: '', status: ok ? 'PASS' : v.interrupted ? 'BLOCKED' : wait ? '待核' : '未通过',
+      actual: '投注 ' + v.bets.length + '/' + count + ' 笔，' + order + (v.returned === false ? '，余额未确认收回' : '') + (v.problem ? '，问题：' + v.problem : '') });
     const status = ok ? '✅ ' : v.interrupted ? '⏸ 已中断 ' : wait ? '⏳ ' : '❌ ';
     return '- ' + status + visitName(v) + '：' + (v.picks.length ? '抽中「' + v.picks.at(-1) + '」，' : '没抽到游戏，') +
       (late.length ? '尝试投注 ' : '投注 ') + v.bets.length + '/' + count + ' 笔共 ' + v.bets.reduce((sum, b) => sum + b.stake, 0) + ' 元，' + order +
@@ -718,7 +721,7 @@ export function finalReport(title: string, count: number, visits: readonly Visit
   });
   const again = interrupted ? [] : failed.filter(v => v.problem && !v.bets.length).map(visitName);
   const ok = !interrupted && visits.length > 0 && !failed.length && !notes.length;
-  return { ok, text: [
+  return { ok, rows, text: [
     '结果：' + (interrupted ? 'BLOCKED（本轮中断）' : ok ? 'PASS' : unchecked && unchecked === visits.length && !notes.length ? '前台完成，' + (visits.every(v => { const c = checks.get(v); return typeof c === 'object' && c.front; }) ? '注单' : '后台') + '待核对' : visits.some(v => v.bets.length) ? '部分完成' : '未完成'), title, ...lines, ...notes.map(n => '- ⚠️ ' + n),
     ...(again.length ? ['请问执行者：' + again.join('、') + ' 要不要换一个游戏再试？'] : []), '完成时间：' + localTime(),
   ].join('\n') };

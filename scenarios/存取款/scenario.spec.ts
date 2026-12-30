@@ -21,6 +21,7 @@ import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupL
 import { installToastRecorder } from '../_lib/toasts';
 import { submitDeposit } from './deposits';
 import { watchApi } from '../_lib/api-watch';
+import { watchBackend } from '../_lib/backend';
 import { resolveMembers, type Members } from './members';
 import { WITHDRAWALS, WITHDRAW_AMOUNT, affordable, checkMethod, parseWithdrawOnly, prepareWithdrawal, visibleTab, withdrawalFor, withdrawalText, type Withdrawal } from './withdrawals';
 
@@ -375,6 +376,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
   // 第 2 层只在页面入口 dismissPopups() 处清扫，不在提交步骤上自动关弹窗
   await installPopupGuard(page);
   apiError = watchApi(page);
+  watchBackend(page, testInfo);
   await installToastRecorder(page);
 
   /** 失败马上输出，运行中就能看到，不等到最后 */

@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Reporter, TestCase, TestResult } from '@playwright/test/reporter';
 import type { TestInfo } from '@playwright/test';
+import { backend, saveSide } from './backend';
 import { redact } from './redact-reporter';
 
 /** 未确认：自动化没操作成功，还不能判定业务有没有问题。不给 status 且步骤已开始，按「未确认」算。
@@ -28,7 +29,7 @@ export const reportProblem = (info: TestInfo, level: Problem['level'], text: str
 /** 检查点断言不符才算 FAIL；点不到、等不到、弹窗挡住只说明自动化没做成 */
 export const failLevel = (e: unknown): 'FAIL' | '未确认' => e instanceof Error && e.message.includes('expect(') ? 'FAIL' : '未确认';
 
-export const envLabel = (name = process.env.TESTENV_NAME ?? '') => process.env.TESTENV_PRODUCTION === 'true' ? '生产' : ({ uat: 'UAT', test: 'SIT' } as Record<string, string>)[name] ?? name;
+export const envLabel = (name = process.env.TESTENV_NAME ?? '') => process.env.TESTENV_PRODUCTION === 'true' ? '生产' : (({ uat: 'UAT', test: 'SIT' } as Record<string, string>)[name] ?? name) + (({ java: '-Java', go: '-Go' } as Record<string, string>)[backend()] ?? '');
 
 const at = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
 const span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.floor(ms / 60_000)} 分 ${Math.round(ms % 60_000 / 1000)} 秒`;
@@ -63,7 +64,7 @@ const clean = (text: string) => redact(text.replace(/\x1b\[[\d;]*m/g, ''));
 const esc = (text: string) => clean(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** text 发到聊天里，通过的步骤只占一行；html 是带截图的完整报告，image 按截图名给出图片地址 */
-export function buildReport(d: RunData): { result: string; text: string; html: (image: (shot: string) => string) => string } {
+export function buildReport(d: RunData): { result: string; text: string; html: (image: (shot: string) => string) => string; meta: Meta; rows: { id: string; name: string; status: Status; actual: string }[]; others: string[] } {
   const meta: Meta = {};
   const rows = new Map<string, Row>();
   const problems: (Problem & { id?: string })[] = [];
@@ -149,7 +150,7 @@ ${list.map(r => `<section class="step"><h3>${esc(`${r.id} ${r.name}`)} <span cla
 ${rest.length ? `<section><h2 style="margin-top:0">其他截图</h2><div class="shots">${pictures(rest)}</div></section>` : ''}
 </main></html>`;
   };
-  return { result, text: clean(text), html };
+  return { result, text: clean(text), html, meta, others: others.map(clean), rows: list.map(({ id, name, status, actual }) => ({ id, name, status, actual: clean(actual) })) };
 }
 
 export default class FinalReporter implements Reporter {
@@ -175,12 +176,14 @@ export default class FinalReporter implements Reporter {
         else if (a.path) fs.copyFileSync(a.path, path.join(dir, name));
         shots.push(name);
       }
-      const { text, html } = buildReport({
+      const version = scaffoldVersion();
+      const { result: verdict, text, html, meta, rows, others } = buildReport({
         title, env: envLabel(), started, duration: result.duration, passed: result.status === 'passed',
         cut: result.status === 'timedOut' ? '脚本超时' : result.status === 'interrupted' ? '脚本被中断' : '',
         notes: result.annotations, steps: result.steps.map(s => ({ title: s.title, duration: s.duration })),
-        errors: result.errors.map(e => firstLine(e.message)).filter(m => m && !/^Test timeout/.test(m)), shots, version: scaffoldVersion(),
+        errors: result.errors.map(e => firstLine(e.message)).filter(m => m && !/^Test timeout/.test(m)), shots, version,
       });
+      saveSide(dir, result.annotations, { title, started: at(started), result: verdict, mode: meta.mode, account: meta.account, changed: version.changed, rows, others });
       // 图片直接放进网页，单独发这一个文件就能看
       const page = path.join(dir, `最终报告-${title}.html`);
       fs.writeFileSync(page, html(shot => `data:image/png;base64,${fs.readFileSync(path.join(dir, shot)).toString('base64')}`));

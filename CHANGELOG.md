@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-30 新增 Java 转 Go 对比：`AI_TEST_BACKEND=java|go` 切换会员端网址（`h5_url`、`h5_url_go`），账号、后台和流水共用。记录会员端失败接口，`scripts/compare-backends.py` 生成差异报告。`/qa` 支持「SIT Java」「SIT Go」。没设置时行为不变
+
 ### Fixed
 
 - 2026-12-29 场馆 AI 试玩改由宿主跟踪整轮进程，启动前核对实例代次及空闲余量。显式直连只在实际页面操作成功后登记活动。断线保留原流水并停止后续场馆，报告区分中断、页面问题与业务校验失败。

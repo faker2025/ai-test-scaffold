@@ -10,6 +10,7 @@
 // 只读 TESTENV_* 变量；2FA 密钥、邮件 / 短信验证码不打印、不截图。注册成功后和提交绑定前把新账号存进本人的账号文件（仓库外或不入库）。
 // 后台只查询，不点「编辑」「删除」「冻结」。
 import { expect, type Browser, type Frame, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { watchBackend } from '../_lib/backend';
 import { test } from '../_lib/browser';
 import { boundStates, clickAdd, nameBound, pickCode } from '../_lib/binding';
 import { fillAccountPage, fillIdentityPage, handleRegisterCaptcha, IDENTITY } from '../_lib/register-form';
@@ -343,6 +344,7 @@ test.beforeEach(async () => {
 test.afterEach(() => release?.());
 
 test('注册到完善个人资料', async ({ page, browser, headless }, testInfo: TestInfo) => {
+  watchBackend(page, testInfo);
   test.setTimeout(20 * 60 * 1000);
   const resume = resumeFrom(process.env);
   const front = production();

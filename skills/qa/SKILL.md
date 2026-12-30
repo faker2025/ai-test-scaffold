@@ -50,6 +50,7 @@ description: 测试团队的统一入口。用户输入 /qa、「/qa 帮助」�
 | UAT | `uat` |
 | SIT | `test` |
 | 生产 | 账号文件里标了 `production = true` 的环境键，如 `prod`。用户必须明确写「生产」，不猜。命令和限制见 `scenarios/README.md`「在生产运行」 |
+| SIT Java、SIT Go | `test`，再加 `AI_TEST_BACKEND=java` 或 `go`，预检和执行都要带。只写 SIT 时不加。提示缺少 `h5_url_go` 时停止，请发起人先配好。两边都跑完后运行 `python scripts/compare-backends.py --env test`，把差异报告发给发起人，见 `scenarios/README.md`「Java 转 Go 对比」 |
 | 其他 | 账号文件里的同名环境键。没有时列出 `test-env.py` 报的可选环境并停止，不改用别的环境 |
 
 **补绑的资料名称**：用户用文字描述时，按下表换成段号传给 `SCENARIO_ONLY`，不要求用户写段号。没说补哪些就不传，补全部未绑定的。

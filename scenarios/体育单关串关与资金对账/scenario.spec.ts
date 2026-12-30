@@ -3,6 +3,7 @@
 import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { watchBackend } from '../_lib/backend';
 import { openBrowser } from '../_lib/browser';
 import { env, production } from '../_lib/testenv';
 import { lockRun } from '../_lib/run-lock';
@@ -127,6 +128,7 @@ test('体育单关串关与资金对账', async ({ headless }, info) => {
         mobile = await openBrowser({ channel: info.project.use.channel ?? 'chrome', headless });
         h5 = await mobile.newPage({ viewport: { width: 393, height: 730 }, isMobile: true, hasTouch: true,
           deviceScaleFactor: 1, userAgent: info.project.use.userAgent, timezoneId: 'Asia/Shanghai' });
+        watchBackend(h5, info);
         await loginMember(h5);
         if (create) {
           const done = await recoverAll(h5, 'OP体育').catch(() => false);

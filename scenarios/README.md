@@ -94,6 +94,20 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 - 流水按环境区分会员，`--check` 和 `--resume` 必须用原轮次的环境。各环境共用轮次编号，用过的不能再用。
 - 投注场景目前只在 UAT 实测过。换到其他环境先跑 `--review`，再跑 `--new`。
 
+### Java 转 Go 对比
+
+Go 和 Java 共用账号、后台和流水，只有会员端网址不同。在该环境里加一行 `h5_url_go = "<Go 会员端网址>"`，然后用 `AI_TEST_BACKEND` 切换：
+
+1. 设 `AI_TEST_BACKEND=java`，跑一遍场景（用 `h5_url`）
+2. 设 `AI_TEST_BACKEND=go`，用同样的参数再跑一遍（用 `h5_url_go`）。两遍不能同时跑
+3. 运行 `python scripts/compare-backends.py --env test`，生成 `.playwright-mcp/reports/差异报告-*.md`
+
+- 报告里的环境写成 `SIT-Java`、`SIT-Go`。跑完后去掉 `AI_TEST_BACKEND`，没设置时和以前一样
+- 存取款两边用同一个 `SCENARIO_SEED`，减少随机渠道带来的不同。娱乐场馆两边用同样的 `--only`，AI 选的游戏仍可能不同，只比较投注和核单结果
+- 接口内容是加密的，只记会员端 `/api/` 的请求失败和状态码，不比较返回字段
+- 差异报告取每个场景两边各自最近一次的结果，看报告里的时间确认是要比的那两轮
+- 「差异」先复核再登记缺陷。「两边都没通过」不算一致
+
 ### 使用受管浏览器
 
 默认由脚本启动本机 Chrome。公司机器人的机器只允许用受管 Chrome，这时用宿主机 `caio-test-resources run` 包住场景命令，脚本读到它注入的 `CAIO_TEST_BROWSER_ENDPOINT` 后改为连接，不再自己启动。**娱乐场馆 AI 随机试玩**的 `start` 从 `QA_BROWSER_REF` 读取本轮分配信息并自行调用宿主，无需重复包装，详见 [/qa 步骤 6A](../skills/qa/SKILL.md)。连接实现在 [browser.ts](_lib/browser.ts)，新场景用 `page` / `browser` 夹具时从这里导入 `test`。
