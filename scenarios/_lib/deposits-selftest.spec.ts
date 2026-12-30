@@ -1,7 +1,7 @@
 // 自测：提交充值。不访问测试环境，页面行为按 2026-12-19 SIT 实测模拟：先弹空白窗口，再发下单请求。
 import { expect, type Page } from '@playwright/test';
 import { test } from './browser';
-import { hasTab, submitDeposit } from '../存取款/deposits';
+import { chooseAmount, findTab, readNewChannels, submitDeposit } from '../存取款/deposits';
 import { installToastRecorder } from './toasts';
 
 async function open(page: Page, opt: { notice?: boolean; status?: number; delay?: number; abort?: boolean }) {
@@ -57,7 +57,51 @@ test('请求失败或一直没有请求时说明原因', async ({ page }) => {
 
 test('没显示的充值标签能认出来，晚出现的不会漏', async ({ page }) => {
   await page.setContent('<p>虚拟币充值</p><p hidden>数字币充值</p><script>setTimeout(() => document.querySelector("[hidden]").hidden = false, 500)</script>');
-  expect(await hasTab(page, '虚拟币充值')).toBe(true);
-  expect(await hasTab(page, '数字币充值')).toBe(true);
-  expect(await hasTab(page, '银行卡充值', 300)).toBe(false);
+  expect(await findTab(page, ['虚拟币充值'])).toBe('虚拟币充值');
+  expect(await findTab(page, ['银行卡充值', '数字币充值'])).toBe('数字币充值');
+  expect(await findTab(page, ['银行卡充值', '人民币充值'], 300)).toBe('');
+});
+
+// 结构照 SIT 前端代码（2026-12-30）：选中渠道后限额写进金额框，提交先弹「充值前请确认」，再发 /v3/pay/deposit/save
+test('新版充值页：读限额、填金额、确认后只下一次单', async ({ page }) => {
+  const orders: string[] = [];
+  await installToastRecorder(page);
+  await page.route('http://selftest.test/**', (r) => {
+    const { pathname } = new URL(r.request().url());
+    if (pathname !== '/') { orders.push(pathname); return r.fulfill({ body: '{}' }); }
+    return r.fulfill({ contentType: 'text/html; charset=utf-8', body: `
+      <div><span>充值方式</span><button>网址</button></div>
+      <div class="swiper"><div class="swiper-wrapper">
+        <div class="swiper-slide"><button data-l="100.00~5,000.00"><div><span>KDPAY</span><em>加送1%</em></div></button><button data-l="200.00~500.00"><div><span>CBPAY</span></div></button></div>
+        <div class="swiper-slide"><button data-l="1.00~9.00"><div><span>锁定渠道</span></div><div><span>锁定中</span></div></button><button data-l="50.00~100.00"><div><span>ToPay</span></div></button></div>
+      </div></div>
+      <button>￥100</button><input id=amount placeholder="单笔限额 100.00~5,000.00"><button id=go disabled>立即充值</button><div id=box></div>
+      <script>
+        document.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { if (b.textContent.includes('锁定中')) document.title = '误点'; amount.placeholder = '单笔限额 ' + b.dataset.l; });
+        amount.oninput = () => { go.disabled = !amount.value; };
+        go.onclick = () => setTimeout(() => {
+          box.innerHTML = '<button>返回修改</button><button id=ok>我已知晓，继续充值</button>';
+          ok.onclick = () => { box.innerHTML = ''; window.open('about:blank'); fetch('/v3/pay/deposit/save', { method: 'POST' }); };
+        }, 500);
+      </script>` });
+  });
+  await page.goto('http://selftest.test/');
+  expect(await readNewChannels(page)).toEqual([
+    { name: 'KDPAY', min: 100, max: 5000, pageIndex: 0 },
+    { name: 'CBPAY', min: 200, max: 500, pageIndex: 0 },
+    { name: 'ToPay', min: 50, max: 100, pageIndex: 1 },
+  ]);
+  expect(await page.title()).toBe('');
+  await chooseAmount(page, 100);
+  await expect(page.locator('#amount')).toHaveValue('100');
+  expect(orders).toEqual([]);
+  expect(await submitDeposit(page, 10_000)).toBe('');
+  expect(orders).toEqual(['/v3/pay/deposit/save']);
+  expect(page.context().pages()).toHaveLength(1);
+});
+
+test('旧版充值页仍点快捷金额', async ({ page }) => {
+  await page.setContent('<div onclick="document.title=1">¥ 100</div><div>¥ 1000</div>');
+  await chooseAmount(page, 100);
+  expect(await page.title()).toBe('1');
 });

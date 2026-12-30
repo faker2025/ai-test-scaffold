@@ -19,7 +19,7 @@ import { failLevel, reportMeta, reportProblem, reportRow } from '../_lib/final-r
 import { adminSession, checkAdminSession, loginAdmin, preferAdminOcr } from '../_lib/admin-login';
 import { describeBlocker, dismissPopups, installPopupGuard, openHomeAuth, popupLog } from '../_lib/popups';
 import { installToastRecorder } from '../_lib/toasts';
-import { hasTab, submitDeposit } from './deposits';
+import { chooseAmount, findTab, isNewDeposit, readNewChannels, submitDeposit } from './deposits';
 import { watchApi } from '../_lib/api-watch';
 import { watchBackend } from '../_lib/backend';
 import { resolveMembers, type Members } from './members';
@@ -27,7 +27,7 @@ import { WITHDRAWALS, WITHDRAW_AMOUNT, affordable, checkMethod, parseWithdrawOnl
 
 const DEPOSIT_AMOUNT = 100;
 const TRANSFER_AMOUNT = 200; // 页面「最低互转金额为100」
-const DEPOSIT_TABS = ['虚拟币充值', '银行卡充值', '数字币充值'] as const;
+const DEPOSIT_TABS = [['虚拟币充值'], ['银行卡充值', '人民币充值'], ['数字币充值']] as const; // 新版充值页把银行卡叫「人民币充值」
 const ORDER_RE = /^\d{24}$/;
 
 interface Channel { tab: string; name: string; min: number; max: number; pageIndex: number }
@@ -162,6 +162,7 @@ async function openDeposit(page: Page): Promise<void> {
 async function readChannels(page: Page, tab: string): Promise<Channel[]> {
   await page.getByText(tab, { exact: true }).click();
   await page.waitForTimeout(1_500);
+  if (await isNewDeposit(page)) return (await readNewChannels(page)).map((c) => ({ tab, ...c }));
   const rows = await page.evaluate(() =>
     [...document.querySelectorAll('body *')]
       .filter((e) => e.children.length === 0 && /^\d+-\d+$/.test((e.textContent ?? '').trim()))
@@ -482,9 +483,10 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
       await openDeposit(page);
       const all: Channel[] = [];
       const missing: string[] = [];
-      for (const tab of DEPOSIT_TABS) {
-        if (await hasTab(page, tab)) all.push(...(await readChannels(page, tab)));
-        else missing.push(tab);
+      for (const names of DEPOSIT_TABS) {
+        const tab = await findTab(page, names);
+        if (tab) all.push(...(await readChannels(page, tab)));
+        else missing.push(names.join(' / '));
       }
       if (missing.length) {
         reportProblem(testInfo, '告警', `S1 存款页没有显示：${missing.join('、')}，已跳过`);
@@ -551,7 +553,7 @@ test('存取款', async ({ page, browser, headless }, testInfo) => {
           await page.waitForTimeout(500);
         }
         await tile.click();
-        await page.getByText(/^¥\s*100$/).first().click();
+        await chooseAmount(page, DEPOSIT_AMOUNT);
         if (dryRun) {
           await expect(page.getByRole('button', { name: /^立即充值/ }).first(), `${label} 立即充值可点`).toBeEnabled();
           await checkpointShot(page, testInfo, `DRY ${label}`);
