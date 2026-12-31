@@ -23,7 +23,7 @@ function requireSite(page: Page) {
   if (new URL(page.url()).origin !== new URL(base()).origin) throw Error('H5 站点不匹配');
 }
 
-async function mine(page: Page, role = 'CASH_USER') {
+export async function mine(page: Page, role = 'CASH_USER') {
   requireSite(page);
   if (!(await text(page, '中心钱包').isVisible())) {
     await page.goto(base() + 'zh/mine/mine_h5', { waitUntil: 'domcontentloaded' });

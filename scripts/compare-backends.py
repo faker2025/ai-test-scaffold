@@ -35,6 +35,8 @@ def compare(java, go):
         cells = [f"{r['status']}：{r['actual']}" if r else "没有这一步" for r in (a, b)]
         if not a or not b:
             verdict = "只有一边测了"
+        elif a["status"] != b["status"] and "BLOCKED" in (a["status"], b["status"]):
+            verdict = "一边阻塞，无法比较"
         elif a["status"] != b["status"]:
             verdict = "差异"
         elif a["status"] != "PASS":
@@ -46,7 +48,7 @@ def compare(java, go):
         out.append((name, *cells, verdict))
     for line in dict.fromkeys([*java["api"], *go["api"]]):
         a, b = line in java["api"], line in go["api"]
-        out.append((f"接口 {line}", *("失败" if x else "没有出现" for x in (a, b)), "两边都失败" if a and b else "差异"))
+        out.append((f"接口 {line}", *("失败" if x else "没有出现" for x in (a, b)), "两边都失败" if a and b else "阻塞，未接入或未开放" if line.endswith("返回 404") else "差异"))
     return out
 
 

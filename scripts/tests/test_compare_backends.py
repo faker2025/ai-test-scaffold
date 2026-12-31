@@ -33,9 +33,11 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(self.verdicts(java, side("go", [("S1", "PASS", changed)])), ["内容不同，需人工核对"])
 
     def test_never_calls_failed_or_missing_steps_equal(self):
-        java = side("java", [("S1", "PASS", "x"), ("S2", "BLOCKED", "x"), ("S3", "PASS", "x")], ["GET /api/a 返回 500"])
-        go = side("go", [("S1", "FAIL", "x"), ("S2", "BLOCKED", "x")], ["GET /api/a 返回 500", "GET /api/b 返回 404"])
-        self.assertEqual(self.verdicts(java, go), ["差异", "两边都没通过，无法比较", "只有一边测了", "两边都失败", "差异"])
+        java = side("java", [("S1", "PASS", "x"), ("S2", "BLOCKED", "x"), ("S3", "PASS", "x"), ("S4", "PASS", "x")], ["GET /api/a 返回 500"])
+        go = side("go", [("S1", "FAIL", "x"), ("S2", "BLOCKED", "x"), ("S4", "BLOCKED", "x")],
+                  ["GET /api/a 返回 500", "GET /api/b 返回 404", "GET /api/c 返回 500"])
+        self.assertEqual(self.verdicts(java, go), ["差异", "两边都没通过，无法比较", "只有一边测了", "一边阻塞，无法比较",
+                                                   "两边都失败", "阻塞，未接入或未开放", "差异"])
 
     def test_report_uses_latest_of_each_side_and_same_env(self):
         with tempfile.TemporaryDirectory() as tmp:
