@@ -618,6 +618,7 @@ SCENARIO_ACCOUNTS = {
     "注册到完善个人资料": (BACKEND,),
     "娱乐场馆游戏投注与资金对账": (BETTOR, BACKEND),
     "体育单关串关与资金对账": (BETTOR, BACKEND),
+    "常规页面遍历": (BETTOR,),  # 只浏览，不进后台
 }
 FIELD_NAMES = {"username": "用户名", "password": "登录密码", "pay_password": "支付密码", "totp_secret": "令牌密钥"}
 

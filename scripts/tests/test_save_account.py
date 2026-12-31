@@ -188,6 +188,10 @@ class SaveAccountTest(unittest.TestCase):
         self.assertNotIn("付款会员", check(scenario="注册到完善个人资料")[1])
         self.assertEqual(check(scenario="不存在")[0], 2)
         self.assertIn("- 会员：缺 用户名、登录密码", check(scenario="体育单关串关与资金对账")[1].splitlines())
+        code, out = check(scenario="常规页面遍历")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- 会员：缺 用户名、登录密码", out.splitlines())
+        self.assertNotIn("后台账号", out)
 
         member = {**OWEN, "username": "automock1", "pay_password": "000000"}
         self.tool("save-account", "automock1", data=member, env="test")
@@ -196,6 +200,7 @@ class SaveAccountTest(unittest.TestCase):
         self.assertEqual(self.tool("save-account", "cash_user", "--from", "automock1", env="test")[0], 0)
         self.assertEqual(check()[0], 1)  # 完整流程缺收款会员，只存款不需要
         self.assertEqual(check(SCENARIO_DEPOSIT_ONLY="1")[0], 0)
+        self.assertEqual(check(scenario="常规页面遍历")[0], 0)
         for bad in ("nobody", "mock_admin"):
             self.assertEqual(self.tool("save-account", "cash_user", "--from", bad, env="test")[0], 1)
         self.assertEqual(self.tool("save-account", "user", data={"username": "automock1"}, env="test")[0], 0)

@@ -9,6 +9,7 @@
 
 ### Added
 
+- 2026-12-31 `/qa` 支持「页面遍历」：新增场景[常规页面遍历](scenarios/常规页面遍历/scenario.md)，登录后逐个打开 49 个会员端 H5 页面并截图，记录打不开、白屏和报错，可做 Java、Go 对比。不进后台，不支持生产。会员的「自动转账」要先关闭
 - 2026-12-30 存取款新增「只存款」：`SCENARIO_DEPOSIT_ONLY=1` 或 `/qa` 加「只存款」，只走登录、存款和后台核对存款，不取款、不互转，不需要收款会员
 - 2026-12-30 新增 Java 转 Go 对比：`AI_TEST_BACKEND=java|go` 切换会员端网址（`h5_url`、`h5_url_go`），账号、后台和流水共用。记录会员端失败接口，`scripts/compare-backends.py` 生成差异报告。`/qa` 支持「SIT Java」「SIT Go」。没设置时行为不变
 
