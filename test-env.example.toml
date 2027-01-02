@@ -75,7 +75,7 @@ username = "demo_user_01"
 password = "<在本机填写>"
 totp_secret = "<在本机填写，Base32>"
 
-# 生产环境必须标记 production = true，CLI 默认拒绝使用。写明生产时四个场景能用，只用测试会员和测试资金，不登录后台
+# 生产环境必须标记 production = true，CLI 默认拒绝使用。写明生产时五个场景能用，只用测试会员和测试资金，不登录后台
 [prod]
 production = true
 pc_url = "https://www.example.com"

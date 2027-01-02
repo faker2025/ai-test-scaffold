@@ -81,7 +81,7 @@ class SaveAccountTest(unittest.TestCase):
         (self.dir / "own" / "test-env.toml").write_text(sit_default, encoding="utf-8")
         self.assertIn("/qa 存账号 SIT 后台", check("", name="own/test-env.toml"))
 
-    def test_production_opens_for_the_four_scenarios(self):
+    def test_production_opens_for_the_five_scenarios(self):
         (self.dir / "ai.spec.ts").write_text("", encoding="utf-8")
         (self.dir / "echo.py").write_text("import os; print('flag', os.environ.get('TESTENV_PRODUCTION'))", encoding="utf-8")
         run = lambda *a, env="prod": self.tool("run", sys.executable, "echo.py", *a, env=env)
@@ -89,7 +89,7 @@ class SaveAccountTest(unittest.TestCase):
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": ""}):
             self.assertEqual(run("ai.spec.ts")[0], 1)
         with patch.dict(os.environ, {"AI_TEST_PRODUCTION": "prod"}):
-            for spec in ("ai.spec.ts", "scenarios/存取款", "scenarios/注册到完善个人资料", "scenarios\\体育单关串关与资金对账\\scenario.spec.ts"):
+            for spec in ("ai.spec.ts", "scenarios/存取款", "scenarios/注册到完善个人资料", "scenarios\\体育单关串关与资金对账\\scenario.spec.ts", "scenarios/常规页面遍历"):
                 self.assertIn("flag true", run(spec)[1], spec)
             # 娱乐场馆固定脚本依赖后台核单，仍拒绝
             for spec in ("scenario.spec.ts", "scenarios/娱乐场馆游戏投注与资金对账/scenario.spec.ts", "scenarios"):
@@ -118,7 +118,7 @@ class SaveAccountTest(unittest.TestCase):
             self.assertNotIn("后台账号", out)
             for ok in (save("autonew1"), save("cash_user", "--from", "mock_owen"),
                        self.tool("save-account", "user", data={"username": "autopayee"}, env="prod"),
-                       check("体育单关串关与资金对账"), check("注册到完善个人资料")):
+                       check("体育单关串关与资金对账"), check("注册到完善个人资料"), check("常规页面遍历")):
                 self.assertEqual(ok[0], 0, ok[1])
         saved = tomllib.loads((self.dir / "owen.toml").read_text(encoding="utf-8"))
         member = {**OWEN, "totp_secret": "JBSWY3DPEHPK3PXP"}

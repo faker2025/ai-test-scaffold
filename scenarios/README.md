@@ -69,7 +69,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 
 ### 选择环境
 
-四个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境默认拒绝，写明生产时可以运行，见下面「在生产运行」。
+五个场景都能在 `test-env.toml` 登记的任一测试环境运行，`production = true` 的环境默认拒绝，写明生产时可以运行，见下面「在生产运行」。
 
 #### 在生产运行
 
@@ -81,6 +81,7 @@ npx playwright codegen --channel=chrome --load-storage=.playwright-mcp/storage/<
 | 存取款 | 同上 | 订单只按前台「交易记录」核对，没有后台核对步骤，不能查单。缺少已完成的银行卡提现时跳过互转，不等审核 |
 | 娱乐场馆 AI 随机试玩 | `python scripts/venue-ai.py start --env prod --production` | 核对前台注单记录，见[场景说明](娱乐场馆游戏投注与资金对账/scenario.md#在生产运行)。固定脚本不支持生产 |
 | 体育单关串关 | `python scripts/sports-replay.py --env prod --production --new <轮次>` | 按平台「注单」页核对单号、本金和时间，不核对对阵。复核把 `--new <轮次>` 换成 `--review`，不支持查单和续跑 |
+| 常规页面遍历 | 同「注册到完善个人资料」 | 404 记 FAIL，不记阻塞。先关闭会员的「自动转账」，否则生产测试资金会在主账户和场馆之间转动 |
 
 - 命令里的 `prod` 换成账号文件中标了 `production = true` 的环境键，配置见 [test-env.example.toml](../test-env.example.toml)
 - 生产的 `h5_url` 可以填会自动跳转的入口（如 `https://www.…`）。脚本先等它跳到有「登录」「注册」按钮的首页，之后都用实际域名，日志里会写 `[入口] … 跳转到 …`

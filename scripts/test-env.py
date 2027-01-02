@@ -27,7 +27,7 @@ AI 在 browser_type / browser_fill_form 中填写密钥名，Playwright MCP 自�
 账号：[<环境>.accounts.<账号键>] 可配置任意多个，可选 site（登录地址键，PC / H5 共用的账号写成列表）、desc（权限说明）；
 show 按账号分组输出，账号键即 Playwright 的 isolatedContext 名，多个账号可同时在线、互不串登录态。
 
-标记 production = true 的环境默认拒绝。设了 AI_TEST_PRODUCTION=<环境名> 时，run 只放行场景库的四个场景（只走前台），
+标记 production = true 的环境默认拒绝。设了 AI_TEST_PRODUCTION=<环境名> 时，run 只放行场景库的五个场景（只走前台），
 check-accounts 不要求后台账号，save-account 可保存会员，后台账号仍拒绝。需要 Python 3.11+。
 """
 
@@ -59,7 +59,7 @@ ACCOUNTS_DIR_VAR = "AI_TEST_ACCOUNTS_DIR"
 PRODUCTION_VAR = "AI_TEST_PRODUCTION"
 BACKEND_VAR = "AI_TEST_BACKEND"
 # 允许在生产运行的脚本，都不登录后台。娱乐场馆固定脚本依赖后台核单，不在内
-PRODUCTION_SPECS = ("ai.spec.ts", "注册到完善个人资料", "存取款", "体育单关串关与资金对账")
+PRODUCTION_SPECS = ("ai.spec.ts", "注册到完善个人资料", "存取款", "体育单关串关与资金对账", "常规页面遍历")
 SECRET_KEY = re.compile(r"password|passwd|pwd|secret|token|api_?key|cookie", re.IGNORECASE)
 SECRETS_OUT = Path(".playwright-mcp/secrets.env")
 

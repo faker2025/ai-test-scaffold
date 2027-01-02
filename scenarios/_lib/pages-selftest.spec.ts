@@ -86,6 +86,21 @@ test('页面遍历：多数页面都有的问题只报一次，单页自己的�
   expect(judge([seen([])]).common).toEqual({ status: 'PASS', actual: '没有公共问题' });
 });
 
+test('页面遍历：生产的 404 算失败，不算没开放', async ({ page }) => {
+  const old = process.env.TESTENV_PRODUCTION;
+  process.env.TESTENV_PRODUCTION = 'true';
+  try {
+    const visits: Visit[] = [...Array(5)].map(() => ({ status: 'PASS', text: '正常打开', tips: [], notes: ['接口 A 返回 404'] }));
+    expect(judge(visits).common.status).toBe('FAIL');
+    expect(judge(visits.slice(0, 1)).pages[0].status).toBe('FAIL');
+    await page.route('**/*', r => r.fulfill({ status: 404, contentType: 'text/html', body: 'Not Found' }));
+    expect(await visit(page, 'http://h5.test/', { id: 'P01', name: '', path: '/x' }, 800, 100)).toMatchObject({ status: 'FAIL', text: '页面返回 404' });
+  } finally {
+    if (old === undefined) delete process.env.TESTENV_PRODUCTION;
+    else process.env.TESTENV_PRODUCTION = old;
+  }
+});
+
 test('页面遍历：清单不重复，不含退出登录、支付和要编号的页面', () => {
   expect(new Set(ITEMS.map(i => i.path)).size).toBe(ITEMS.length);
   expect(new Set(ITEMS.map(i => i.id)).size).toBe(ITEMS.length);

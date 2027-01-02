@@ -1,6 +1,7 @@
 // 常规页面遍历的页面清单和单页检查。只打开网址，不点页面上的业务按钮。
 import type { Page, Request, Response } from '@playwright/test';
 import { dismissPopups } from '../_lib/popups';
+import { production } from '../_lib/testenv';
 import { readToasts } from '../_lib/toasts';
 
 export type Item = { id: string; name: string; path: string };
@@ -62,6 +63,8 @@ const PAGES: [name: string, path: string][] = [
 export const ITEMS: Item[] = PAGES.map(([name, path], i) => ({ id: `P${String(i + 1).padStart(2, '0')}`, name, path }));
 
 const ERROR_TIP = /网络异常|系统繁忙|请求失败|加载失败|读取失败|服务器(?:异常|错误|开小差)|接口异常|page not found/i;
+/** 测试环境的 404 是没有接入或没有开放，记阻塞；生产都已开放，404 算失败 */
+const on404 = (): Status => production() ? 'FAIL' : 'BLOCKED';
 const MIN_TEXT = 6; // 去掉底部导航后不到这么多字，又没有大图、内嵌页，算白屏。4 个字的标题加骨架屏不算有内容
 const route = (url: string) => new URL(url).pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i, '').replace(/\/+$/, '') || '/';
 const uniq = (list: string[]) => [...new Set(list)];
@@ -109,7 +112,7 @@ async function check(page: Page, base: string, item: Item, wait: number, quiet: 
   try {
     try {
       const response = await page.goto(`${site.origin}/zh${item.path}`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      if (response && response.status() >= 400) return result(response.status() === 404 ? 'BLOCKED' : 'FAIL', `页面返回 ${response.status()}`);
+      if (response && response.status() >= 400) return result(response.status() === 404 ? on404() : 'FAIL', `页面返回 ${response.status()}`);
     } catch (e) {
       const reason = (e as Error).message.match(/net::\w+/)?.[0];
       return reason ? result('FAIL', `页面打不开：${reason}`) : result('未确认', '60 秒没有打开');
@@ -126,7 +129,7 @@ async function check(page: Page, base: string, item: Item, wait: number, quiet: 
       return result('FAIL', '页面要求重新登录', true);
     }
     const at = route(page.url());
-    if (at === '/not-found') return result('BLOCKED', '跳到了「页面不存在」');
+    if (at === '/not-found') return result(on404(), '跳到了「页面不存在」');
     if (at !== route(`${site.origin}/zh${item.path}`)) return result('未确认', `自动跳到了 ${at}，没有看到这个页面`);
     if (!filled) return result('FAIL', `白屏，${Math.round(wait / 1000)} 秒没有内容`);
     if (pending.size) return result('未确认', `${Math.round(wait / 1000)} 秒后还有接口没返回：${uniq([...pending].map(label)).join('、')}`);
@@ -160,7 +163,7 @@ const hasContent = (page: Page) => page.evaluate((min) => {
 /**
  * 页头、页脚每页都有，它们的问题会让每页都失败。半数以上页面都出现的（至少 5 页）归到「公共部分」，只报一次；
  * 剩下的才算这一页自己的问题。
- * 接口 404 表示测试环境没有接入或没有开放这部分，记阻塞，不算失败。公共的 404 只让「公共部分」阻塞，不掩盖单页的问题。
+ * 公共的 404 只算到「公共部分」，不掩盖单页的问题。
  */
 export function judge(visits: Visit[]): { common: { status: Status; actual: string }; pages: { status: Status; actual: string }[] } {
   const shared = (key: 'tips' | 'notes') => uniq(visits.flatMap(v => v[key])).filter(x => {
@@ -168,14 +171,14 @@ export function judge(visits: Visit[]): { common: { status: Status; actual: stri
     return hits >= 5 && hits * 2 > visits.length;
   });
   const tips = shared('tips'), notes = shared('notes');
-  const blocked = (list: string[]) => list.some(x => x.endsWith('返回 404'));
+  const has404 = (list: string[]) => list.some(x => x.endsWith('返回 404'));
   const say = (text: string, t: string[], n: string[]) => [text, t.length && `页面提示「${t.join('」「')}」`, ...n].filter(Boolean).join('；');
   return {
-    common: { status: blocked(notes) ? 'BLOCKED' : tips.length ? 'FAIL' : 'PASS', actual: say(tips.length || notes.length ? '多数页面都出现' : '没有公共问题', tips, notes) },
+    common: { status: has404(notes) ? on404() : tips.length ? 'FAIL' : 'PASS', actual: say(tips.length || notes.length ? '多数页面都出现' : '没有公共问题', tips, notes) },
     pages: visits.map(v => {
       const own = v.tips.filter(x => !tips.includes(x));
       const rest = v.notes.filter(x => !notes.includes(x));
-      return { status: v.login ? v.status : blocked(rest) ? 'BLOCKED' : own.length ? 'FAIL' : v.status, actual: say(v.text, own, rest) };
+      return { status: v.login ? v.status : has404(rest) ? on404() : own.length ? 'FAIL' : v.status, actual: say(v.text, own, rest) };
     }),
   };
 }
